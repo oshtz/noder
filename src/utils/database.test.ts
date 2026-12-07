@@ -249,6 +249,47 @@ describe('database', () => {
     });
   });
 
+  describe('findLocalCopies', () => {
+    it('finds the saved copy of each URL, the newest one winning', async () => {
+      mockSelect.mockResolvedValue([
+        { original_url: 'https://cdn/a.mp4', value: '/dl/a-old.mp4' },
+        { original_url: 'https://cdn/b.png', value: '/dl/b.png' },
+        { original_url: 'https://cdn/a.mp4', value: '/dl/a-new.mp4' },
+      ]);
+      const { findLocalCopies } = await import('./database');
+
+      const copies = await findLocalCopies(['https://cdn/a.mp4', 'https://cdn/b.png']);
+
+      expect(copies).toEqual({
+        'https://cdn/a.mp4': '/dl/a-new.mp4',
+        'https://cdn/b.png': '/dl/b.png',
+      });
+      expect(mockSelect).toHaveBeenCalledWith(
+        expect.stringMatching(/WHERE original_url IN \(\?, \?\) ORDER BY timestamp ASC$/),
+        ['https://cdn/a.mp4', 'https://cdn/b.png']
+      );
+    });
+
+    it('asks once per URL and not at all for none', async () => {
+      const { findLocalCopies } = await import('./database');
+
+      expect(await findLocalCopies([])).toEqual({});
+      expect(mockSelect).not.toHaveBeenCalled();
+
+      await findLocalCopies(['https://cdn/a.mp4', '', 'https://cdn/a.mp4']);
+      expect(mockSelect).toHaveBeenCalledWith(expect.any(String), ['https://cdn/a.mp4']);
+    });
+
+    it('ignores a row whose "copy" is the URL itself (the download failed)', async () => {
+      mockSelect.mockResolvedValue([
+        { original_url: 'https://cdn/a.mp4', value: 'https://cdn/a.mp4' },
+      ]);
+      const { findLocalCopies } = await import('./database');
+
+      expect(await findLocalCopies(['https://cdn/a.mp4'])).toEqual({});
+    });
+  });
+
   describe('deleteOutput', () => {
     it('deletes output by ID', async () => {
       const { deleteOutput } = await import('./database');

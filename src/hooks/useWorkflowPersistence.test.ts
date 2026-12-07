@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useWorkflowPersistence } from './useWorkflowPersistence';
-import type { Node, Edge, ReactFlowInstance } from 'reactflow';
-import { notifyError, notifySuccess, promptForText } from '../utils/appFeedback';
+import { on } from '../utils/eventBus';
+import type { Node, Edge, ReactFlowInstance } from '@xyflow/react';
+import { confirmAction, notifyError, notifySuccess, promptForText } from '../utils/appFeedback';
 
 // Mock @tauri-apps/api/window
 vi.mock('@tauri-apps/api/window', () => ({
@@ -13,8 +14,8 @@ vi.mock('@tauri-apps/api/window', () => ({
 }));
 
 // Mock reactflow's useUpdateNodeInternals
-vi.mock('reactflow', async () => {
-  const actual = await vi.importActual('reactflow');
+vi.mock('@xyflow/react', async () => {
+  const actual = await vi.importActual('@xyflow/react');
   return {
     ...actual,
     useUpdateNodeInternals: vi.fn(() => vi.fn()),
@@ -65,6 +66,7 @@ vi.mock('../utils/appFeedback', () => ({
   notifyError: vi.fn(),
   notifySuccess: vi.fn(),
   promptForText: vi.fn(),
+  confirmAction: vi.fn(),
 }));
 
 describe('useWorkflowPersistence', () => {
@@ -132,19 +134,32 @@ describe('useWorkflowPersistence', () => {
     vi.restoreAllMocks();
   });
 
-  const renderHookWithDefaults = (nodes: Node[] = [], edges: Edge[] = []) => {
-    return renderHook(() =>
-      useWorkflowPersistence({
-        nodes,
-        edges,
-        setNodes: mockSetNodes,
-        setEdges: mockSetEdges,
-        setValidationErrors: mockSetValidationErrors,
-        reactFlowInstance: mockReactFlowInstance as ReactFlowInstance,
-        prepareEdges: mockPrepareEdges,
-      })
+  const renderHookWithDefaults = (
+    nodes: Node[] = [],
+    edges: Edge[] = [],
+    pendingEdgesRef?: { current: Edge[] }
+  ) => {
+    return renderHook(
+      (props: { nodes: Node[]; edges: Edge[] }) =>
+        useWorkflowPersistence({
+          nodes: props.nodes,
+          edges: props.edges,
+          setNodes: mockSetNodes,
+          setEdges: mockSetEdges,
+          setValidationErrors: mockSetValidationErrors,
+          reactFlowInstance: mockReactFlowInstance as ReactFlowInstance,
+          prepareEdges: mockPrepareEdges,
+          pendingEdgesRef,
+        }),
+      { initialProps: { nodes, edges } }
     );
   };
+
+  /** The local draft as last written to storage. */
+  const readDraft = () =>
+    localStorageMock['noder-workflow'] ? JSON.parse(localStorageMock['noder-workflow']) : null;
+  const draftWrites = () =>
+    vi.mocked(localStorage.setItem).mock.calls.filter(([key]) => key === 'noder-workflow');
 
   describe('initial state', () => {
     it('should initialize with null activeWorkflow', () => {
@@ -800,28 +815,135 @@ describe('useWorkflowPersistence', () => {
     });
   });
 
-  describe('auto-save effects', () => {
-    it('should call localStorage.setItem for nodes when nodes exist', () => {
-      const nodes = createTestNodes(2);
+  describe('local draft', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('writes one workflow document once the canvas has been quiet', () => {
+      renderHookWithDefaults(createTestNodes(2), createTestEdges(1));
+
+      expect(draftWrites()).toHaveLength(0);
+
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+
+      expect(draftWrites()).toHaveLength(1);
+      expect(readDraft().nodes).toHaveLength(2);
+      expect(readDraft().edges).toHaveLength(1);
+      // The old per-change copies are gone.
+      expect(localStorage.setItem).not.toHaveBeenCalledWith('noder-nodes', expect.anything());
+      expect(localStorage.setItem).not.toHaveBeenCalledWith('noder-edges', expect.anything());
+    });
+
+    it('saves a draft that has nodes but no edges', () => {
+      renderHookWithDefaults(createTestNodes(2), []);
+
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+
+      expect(readDraft().nodes).toHaveLength(2);
+      expect(readDraft().edges).toEqual([]);
+    });
+
+    it('collapses a burst of changes into one write of the latest state', () => {
+      const { rerender } = renderHookWithDefaults(createTestNodes(1), []);
+
+      for (let count = 2; count <= 5; count += 1) {
+        act(() => {
+          vi.advanceTimersByTime(100);
+        });
+        rerender({ nodes: createTestNodes(count), edges: [] });
+      }
+      expect(draftWrites()).toHaveLength(0);
+
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+
+      expect(draftWrites()).toHaveLength(1);
+      expect(readDraft().nodes).toHaveLength(5);
+    });
+
+    it('does not replace the stored draft while startup edges are still pending', () => {
+      const pendingEdgesRef = { current: createTestEdges(1) };
+      const { rerender } = renderHookWithDefaults(createTestNodes(2), [], pendingEdgesRef);
+
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(draftWrites()).toHaveLength(0);
+
+      // The app puts the edges on the canvas and clears the pending list.
+      pendingEdgesRef.current = [];
+      rerender({ nodes: createTestNodes(2), edges: createTestEdges(1) });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+
+      expect(readDraft().edges).toHaveLength(1);
+    });
+
+    it('leaves run state and previews out of the draft', () => {
+      const nodes: Node[] = [
+        {
+          id: 'node-1',
+          type: 'media',
+          position: { x: 0, y: 0 },
+          data: {
+            mediaPath: '/tmp/a.png',
+            convertedSrc: 'data:image/png;base64,AAAA',
+            isProcessing: true,
+            isStreaming: true,
+            output: 'kept',
+          },
+        },
+      ];
       renderHookWithDefaults(nodes, []);
 
-      // Effects run synchronously in test environment with mocked requestAnimationFrame
-      expect(localStorage.setItem).toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+
+      expect(readDraft().nodes[0].data).toEqual({ mediaPath: '/tmp/a.png', output: 'kept' });
     });
 
-    it('should call localStorage.setItem for edges when edges exist', () => {
-      const edges = createTestEdges(1);
-      renderHookWithDefaults([], edges);
+    it('removes the draft copies older builds kept', () => {
+      localStorageMock['noder-nodes'] = '[]';
+      localStorageMock['noder-edges'] = '[]';
+      renderHookWithDefaults(createTestNodes(1), []);
 
-      expect(localStorage.setItem).toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+
+      expect(localStorageMock['noder-nodes']).toBeUndefined();
+      expect(localStorageMock['noder-edges']).toBeUndefined();
     });
 
-    it('should call localStorage.setItem for workflow document', () => {
-      const nodes = createTestNodes(2);
-      const edges = createTestEdges(1);
-      renderHookWithDefaults(nodes, edges);
+    it('writes pending changes when the hook unmounts', () => {
+      const { unmount } = renderHookWithDefaults(createTestNodes(3), []);
 
-      expect(localStorage.setItem).toHaveBeenCalled();
+      expect(draftWrites()).toHaveLength(0);
+      unmount();
+
+      expect(readDraft().nodes).toHaveLength(3);
+    });
+
+    it('writes pending changes when the page is hidden', () => {
+      renderHookWithDefaults(createTestNodes(3), []);
+
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+
+      expect(readDraft().nodes).toHaveLength(3);
     });
   });
 
@@ -983,30 +1105,56 @@ describe('useWorkflowPersistence', () => {
   });
 
   describe('localStorage error handling', () => {
-    it('should handle localStorage.setItem errors for nodes', () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      // Make setItem throw on first call (full nodes), succeed on second (minimal nodes)
-      let callCount = 0;
+    it('retries without outputs when storage is full', () => {
+      vi.useFakeTimers();
+      const written: string[] = [];
       vi.stubGlobal('localStorage', {
         getItem: vi.fn(() => null),
-        setItem: vi.fn((key) => {
-          callCount++;
-          if (key === 'noder-nodes' && callCount === 1) {
-            throw new Error('QuotaExceededError');
-          }
+        setItem: vi.fn((_key: string, value: string) => {
+          if (value.includes('big-output')) throw new Error('QuotaExceededError');
+          written.push(value);
         }),
         removeItem: vi.fn(),
         clear: vi.fn(),
       });
 
-      const nodes = createTestNodes(2);
-      // Rerender with the new localStorage mock
-      const { _rerender } = renderHookWithDefaults(nodes, []);
+      const nodes: Node[] = [
+        {
+          id: 'node-1',
+          type: 'image',
+          position: { x: 0, y: 0 },
+          data: { prompt: 'a cat', output: 'big-output', outputKey: 'abc' },
+        },
+      ];
+      renderHookWithDefaults(nodes, []);
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
 
-      // The effect should have triggered and handled the error
-      expect(consoleSpy).toHaveBeenCalled();
-      consoleSpy.mockRestore();
+      expect(written).toHaveLength(1);
+      expect(JSON.parse(written[0]).nodes[0].data).toEqual({ prompt: 'a cat' });
+      vi.useRealTimers();
+    });
+
+    it('survives storage that cannot be written at all', () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('localStorage', {
+        getItem: vi.fn(() => null),
+        setItem: vi.fn(() => {
+          throw new Error('QuotaExceededError');
+        }),
+        removeItem: vi.fn(),
+        clear: vi.fn(),
+      });
+
+      renderHookWithDefaults(createTestNodes(2), []);
+
+      expect(() =>
+        act(() => {
+          vi.advanceTimersByTime(500);
+        })
+      ).not.toThrow();
+      vi.useRealTimers();
     });
   });
 
@@ -1132,21 +1280,118 @@ describe('useWorkflowPersistence', () => {
     });
   });
 
-  describe('initial edge tracking', () => {
-    it('should track initial edge count', async () => {
-      const nodes = createTestNodes(2);
-      const edges = createTestEdges(1);
+  describe('saving under a name that is taken', () => {
+    it('does not replace another workflow without asking', async () => {
+      const { invoke } = await import('../types/tauri');
+      vi.mocked(invoke).mockRejectedValueOnce(
+        'WORKFLOW_EXISTS: A workflow named "Test Workflow" already exists.'
+      );
+      vi.mocked(confirmAction).mockResolvedValueOnce(false);
+      const { result } = renderHookWithDefaults(createTestNodes(), createTestEdges());
 
-      const { result, rerender } = renderHookWithDefaults(nodes, edges);
+      await act(async () => {
+        await result.current.saveWorkflow();
+      });
 
-      // After initial render with edges, the hook should track them
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledWith(
+        'save_workflow',
+        expect.objectContaining({ name: 'Test Workflow', overwrite: false })
+      );
+      expect(confirmAction).toHaveBeenCalled();
       expect(result.current.activeWorkflow).toBeNull();
+      expect(notifySuccess).not.toHaveBeenCalled();
+      expect(notifyError).not.toHaveBeenCalled();
+    });
 
-      // Rerender to trigger effects
-      rerender();
+    it('replaces it when the user confirms', async () => {
+      const { invoke } = await import('../types/tauri');
+      vi.mocked(invoke).mockRejectedValueOnce(
+        new Error('WORKFLOW_EXISTS: A workflow named "Test Workflow" already exists.')
+      );
+      vi.mocked(confirmAction).mockResolvedValueOnce(true);
+      const { result } = renderHookWithDefaults(createTestNodes(), createTestEdges());
 
-      // The effect should have run
-      expect(localStorage.setItem).toHaveBeenCalled();
+      await act(async () => {
+        await result.current.saveWorkflow();
+      });
+
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(invoke).toHaveBeenLastCalledWith(
+        'save_workflow',
+        expect.objectContaining({ name: 'Test Workflow', overwrite: true })
+      );
+      expect(result.current.activeWorkflow?.name).toBe('Test Workflow');
+      expect(notifySuccess).toHaveBeenCalled();
+    });
+
+    it('saves over the open workflow when its own name is used again', async () => {
+      const { invoke } = await import('../types/tauri');
+      const { result } = renderHookWithDefaults(createTestNodes(), createTestEdges());
+
+      await act(async () => {
+        await result.current.saveWorkflow();
+      });
+      await act(async () => {
+        await result.current.saveWorkflow();
+      });
+
+      expect(invoke).toHaveBeenLastCalledWith(
+        'save_workflow',
+        expect.objectContaining({ name: 'Test Workflow', overwrite: true })
+      );
+      expect(confirmAction).not.toHaveBeenCalled();
+    });
+
+    it('reports other save failures as errors', async () => {
+      const { invoke } = await import('../types/tauri');
+      vi.mocked(invoke).mockRejectedValueOnce(new Error('disk full'));
+      const { result } = renderHookWithDefaults(createTestNodes(), createTestEdges());
+
+      await act(async () => {
+        await result.current.saveWorkflow();
+      });
+
+      expect(confirmAction).not.toHaveBeenCalled();
+      expect(notifyError).toHaveBeenCalled();
+    });
+  });
+
+  describe('renamed workflows', () => {
+    it('keeps the open workflow pointing at its renamed file', () => {
+      const { result } = renderHookWithDefaults();
+      const data = {
+        id: 'old-name',
+        name: 'Old Name',
+        nodes: [],
+        edges: [],
+      } as never;
+
+      act(() => {
+        result.current.setActiveWorkflow({ id: 'old-name', name: 'Old Name', data });
+        result.current.setOpenWorkflows([
+          { id: 'old-name', name: 'Old Name', data },
+          { id: 'other', name: 'Other' },
+        ]);
+      });
+
+      const handler = vi
+        .mocked(on)
+        .mock.calls.find(([name]) => name === 'workflowRenamed')?.[1] as unknown as (event: {
+        detail: unknown;
+      }) => void;
+      expect(handler).toBeDefined();
+
+      act(() => {
+        handler({ detail: { oldId: 'old-name', newId: 'new-name', newName: 'New Name' } });
+      });
+
+      expect(result.current.activeWorkflow).toMatchObject({ id: 'new-name', name: 'New Name' });
+      expect(result.current.activeWorkflow?.data).toMatchObject({
+        id: 'new-name',
+        name: 'New Name',
+      });
+      expect(result.current.openWorkflows.map((w) => w.id)).toEqual(['new-name', 'other']);
     });
   });
 });

@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, useEffect } from 'react';
-import { Node, Edge } from 'reactflow';
+import { Node, Edge } from '@xyflow/react';
 import { freeze } from 'immer';
 import { compressToUTF16, decompressFromUTF16 } from 'lz-string';
 import { compare, applyPatch, Operation } from 'fast-json-patch';
@@ -131,6 +131,18 @@ const deepClone = <T>(obj: T): T => {
     return structuredClone(stripped);
   }
   return JSON.parse(JSON.stringify(stripped));
+};
+
+/**
+ * Compare two (already function-stripped) node data objects by value
+ */
+const isSameNodeData = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
 };
 
 /**
@@ -424,6 +436,9 @@ export const useUndoRedo = ({
 
       // Consider it changed if moved more than 5 pixels
       if (dx > 5 || dy > 5) return true;
+
+      // Node data edits (prompt, model, settings, title) are undoable too
+      if (!isSameNodeData(node.data, lastNode.data)) return true;
     }
 
     return false;

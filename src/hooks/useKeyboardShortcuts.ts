@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { Node, Edge, ReactFlowInstance } from 'reactflow';
+import { Node, Edge, ReactFlowInstance } from '@xyflow/react';
 import { sortNodesForReactFlow } from '../utils/createNode';
 
 import { logger } from '../utils/logger';

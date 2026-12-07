@@ -2,7 +2,7 @@
  * Types specific to VideoNode and related video generation components
  */
 
-import type { Position } from 'reactflow';
+import type { Position } from '@xyflow/react';
 import type { HandleDataType } from './components';
 
 // =============================================================================
@@ -36,7 +36,6 @@ export interface VideoNodeData {
   status: string;
   metadata?: string;
   isProcessing?: boolean;
-  chipValues?: Record<string, string>;
 }
 
 // =============================================================================
@@ -54,6 +53,8 @@ export interface CreateVideoNodeParams {
   handleRemoveNode: (id: string) => void;
   position?: { x: number; y: number };
   defaultModel?: string;
+  /** Provider the default model runs on (from Settings). */
+  defaultProvider?: string;
 }
 
 // =============================================================================

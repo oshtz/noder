@@ -27,6 +27,8 @@ export interface AppSettings {
   ollama_base_url?: string | null;
   lm_studio_base_url?: string | null;
   default_save_location?: string | null;
+  /** The ffmpeg executable or its folder; null = found automatically. */
+  ffmpeg_path?: string | null;
   show_templates?: boolean | null;
   show_assistant_panel?: boolean | null;
   show_editor_toolbar?: boolean | null;
@@ -125,38 +127,6 @@ export interface ReplicateFileUrls {
 }
 
 // =============================================================================
-// OpenAI API Types
-// =============================================================================
-
-/** OpenAI model information */
-export interface OpenAIModel {
-  id: string;
-  owned_by?: string | null;
-}
-
-// =============================================================================
-// WhatsApp Types
-// =============================================================================
-
-/** WhatsApp connection status */
-export interface WhatsAppStatus {
-  status: string;
-  timestamp: string;
-  isAuthenticated: boolean;
-  isClientReady: boolean;
-  isInitializing: boolean;
-}
-
-/** Received WhatsApp message */
-export interface WhatsAppReceivedMessage {
-  from: string;
-  to: string;
-  fromMe: boolean;
-  content: string;
-  timestamp: string;
-}
-
-// =============================================================================
 // GitHub Types
 // =============================================================================
 
@@ -188,6 +158,12 @@ export interface GitHubReleaseAsset {
 export interface SaveWorkflowArgs {
   name: string;
   data: WorkflowData;
+  /**
+   * `false` refuses to replace an existing workflow with this name (the
+   * command rejects with an error starting `WORKFLOW_EXISTS:`). Omitted or
+   * `true` replaces it.
+   */
+  overwrite?: boolean | null;
 }
 
 /** Arguments for load_workflow command */
@@ -225,12 +201,11 @@ export interface ReplicateCancelPredictionArgs {
 /** Arguments for replicate_get_model command */
 export interface ReplicateGetModelArgs {
   owner: string;
-  name: string;
+  modelName: string;
 }
 
 /** Arguments for replicate_list_models command */
 export interface ReplicateListModelsArgs {
-  cursor?: string | null;
   collectionSlug?: string | null;
 }
 
@@ -264,44 +239,106 @@ export interface SaveUploadedFileArgs {
   data: string;
 }
 
+// Local media tools (ffmpeg). Inputs are http(s) URLs, data URLs or absolute paths.
+
+interface MediaToolOutputOptions {
+  outputFolder?: string | null;
+  filename?: string | null;
+}
+
+export interface MediaExtractFrameRequest extends MediaToolOutputOptions {
+  input: string;
+  position: 'first' | 'last';
+  /** Overrides `position` when set. */
+  timeSeconds?: number | null;
+}
+
+export interface MediaJoinRequest extends MediaToolOutputOptions {
+  inputs: string[];
+}
+
+export interface MediaAddAudioRequest extends MediaToolOutputOptions {
+  video: string;
+  audio: string;
+  mode: 'replace' | 'mix';
+}
+
+export interface MediaTrimRequest extends MediaToolOutputOptions {
+  input: string;
+  startSeconds: number;
+  durationSeconds?: number | null;
+}
+
+export interface MediaToolsStatus {
+  available: boolean;
+  path: string | null;
+  version: string | null;
+}
+
 /** Arguments for save_settings command */
 export interface SaveSettingsArgs {
   settings: AppSettings;
 }
 
-/** Arguments for anthropic_request command */
-export interface AnthropicRequestArgs {
-  apiKey: string;
-  model: string;
-  systemPrompt: string;
-  userContent: string;
-  temperature: number;
+/** Providers `llm_chat_completion` can call */
+export type LlmProvider = 'openai' | 'anthropic' | 'gemini' | 'ollama' | 'lmstudio';
+
+/** One chat message; `content` is text or OpenAI-style content parts */
+export interface LlmChatMessage {
+  role: string;
+  content: string | Array<Record<string, unknown>>;
 }
 
-/** Arguments for openai_chat_completion command */
-export interface OpenAIChatCompletionArgs {
+/** Request for llm_chat_completion */
+export interface LlmChatRequest {
+  provider: LlmProvider;
   model: string;
-  systemPrompt: string;
-  userContent: string;
+  messages: LlmChatMessage[];
+  system?: string | null;
   temperature?: number | null;
+  maxTokens?: number | null;
 }
 
-/** Arguments for send_whatsapp_message command */
-export interface SendWhatsAppMessageArgs {
-  phoneNumber: string;
-  message: string;
+/** Arguments for llm_chat_completion command */
+export interface LlmChatCompletionArgs {
+  request: LlmChatRequest;
 }
 
-/** Arguments for listen_whatsapp_messages command */
-export interface ListenWhatsAppMessagesArgs {
-  id: string;
-  phoneNumbers: string[];
-  command: string;
+/** Response from llm_chat_completion */
+export interface LlmChatResponse {
+  text: string;
+  model: string | null;
+  finishReason: string | null;
+  usage: Record<string, unknown> | null;
 }
 
-/** Arguments for stop_whatsapp_listener command */
-export interface StopWhatsAppListenerArgs {
-  id: string;
+/** Arguments for fal_submit command */
+export interface FalSubmitArgs {
+  model: string;
+  input: Record<string, unknown>;
+}
+
+/** Where a queued fal.ai request can be polled, fetched and cancelled */
+export interface FalQueueHandle {
+  requestId: string;
+  statusUrl: string;
+  responseUrl: string;
+  cancelUrl: string;
+}
+
+/** Arguments for fal_status command */
+export interface FalStatusArgs {
+  statusUrl: string;
+}
+
+/** Arguments for fal_result command */
+export interface FalResultArgs {
+  responseUrl: string;
+}
+
+/** Arguments for fal_cancel command */
+export interface FalCancelArgs {
+  cancelUrl: string;
 }
 
 /** Arguments for fetch_github_release command */
@@ -349,7 +386,6 @@ export interface TauriCommands {
   load_workflow: { args: LoadWorkflowArgs; return: Workflow };
   rename_workflow: { args: RenameWorkflowArgs; return: void };
   delete_workflow: { args: DeleteWorkflowArgs; return: void };
-  create_workflow: { args: never; return: Workflow };
 
   // Settings commands
   save_settings: { args: SaveSettingsArgs; return: void };
@@ -369,19 +405,28 @@ export interface TauriCommands {
   read_file_as_base64: { args: ReadFileAsBase64Args; return: string };
   save_uploaded_file: { args: SaveUploadedFileArgs; return: string };
 
-  // OpenAI commands
-  openai_list_models: { args: never; return: OpenAIModel[] };
-  openai_chat_completion: { args: OpenAIChatCompletionArgs; return: string };
+  // Local media tools (ffmpeg)
+  media_tools_status: { args: never; return: MediaToolsStatus };
+  media_extract_frame: { args: { request: MediaExtractFrameRequest }; return: { path: string } };
+  media_join: {
+    args: { request: MediaJoinRequest };
+    return: { path: string; durationSeconds: number };
+  };
+  media_add_audio: { args: { request: MediaAddAudioRequest }; return: { path: string } };
+  media_trim: { args: { request: MediaTrimRequest }; return: { path: string } };
+  media_files_exist: { args: { paths: string[] }; return: boolean[] };
 
-  // Anthropic commands
-  anthropic_request: { args: AnthropicRequestArgs; return: string };
+  // fal.ai model schema (public OpenAPI document of one endpoint)
+  fal_model_schema: { args: { model: string }; return: unknown };
 
-  // WhatsApp commands
-  send_whatsapp_message: { args: SendWhatsAppMessageArgs; return: void };
-  get_whatsapp_status: { args: never; return: WhatsAppStatus };
-  init_whatsapp: { args: never; return: void };
-  listen_whatsapp_messages: { args: ListenWhatsAppMessagesArgs; return: void };
-  stop_whatsapp_listener: { args: StopWhatsAppListenerArgs; return: void };
+  // Chat providers called from the backend (OpenAI, Anthropic, Gemini, Ollama, LM Studio)
+  llm_chat_completion: { args: LlmChatCompletionArgs; return: LlmChatResponse };
+
+  // fal.ai queue commands
+  fal_submit: { args: FalSubmitArgs; return: FalQueueHandle };
+  fal_status: { args: FalStatusArgs; return: Record<string, unknown> };
+  fal_result: { args: FalResultArgs; return: Record<string, unknown> };
+  fal_cancel: { args: FalCancelArgs; return: void };
 
   // Update commands
   fetch_github_release: { args: FetchGitHubReleaseArgs; return: GitHubRelease };

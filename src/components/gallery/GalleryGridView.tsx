@@ -1,6 +1,7 @@
 import React, { DragEvent, RefObject } from 'react';
 import { FaPlay, FaMusic, FaFileAlt, FaSpinner, FaPlus } from 'react-icons/fa';
 import { Output, isLocalPath } from './types';
+import { VideoFrame } from '../VideoFrame';
 
 interface GalleryGridViewProps {
   outputs: Output[];
@@ -53,7 +54,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
           onDragEnd={onDragEnd}
           style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
         >
-          {output.type === 'image' ? (
+          {output.type === 'image' || output.type === 'video' ? (
             loadingImages[output.id || output.value] ||
             (isLocalPath(output.value) && !convertedSrcs[output.id || output.value]) ? (
               <div
@@ -72,7 +73,16 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
               </div>
             ) : (
               <>
-                <img src={getDisplaySrc(output)} alt={output.prompt || `Output ${index + 1}`} />
+                {output.type === 'video' ? (
+                  <div className="grid-video">
+                    <VideoFrame src={getDisplaySrc(output)} />
+                    <span className="thumbnail-play" aria-hidden="true">
+                      <FaPlay size={14} />
+                    </span>
+                  </div>
+                ) : (
+                  <img src={getDisplaySrc(output)} alt={output.prompt || `Output ${index + 1}`} />
+                )}
                 <div className="grid-overlay">
                   <div className="grid-info">
                     {output.prompt && (
@@ -93,11 +103,6 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
                 </div>
               </>
             )
-          ) : output.type === 'video' ? (
-            <div className="grid-icon-container video-icon">
-              <FaPlay size={48} />
-              <div className="grid-type-label">Video</div>
-            </div>
           ) : output.type === 'audio' ? (
             <div className="grid-icon-container audio-icon">
               <FaMusic size={48} />

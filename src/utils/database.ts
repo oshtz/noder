@@ -304,6 +304,35 @@ export async function getOutputById(id: number): Promise<OutputRow | null> {
 }
 
 /**
+ * The saved copies of downloaded outputs, by the URL they were downloaded from.
+ * Provider URLs expire; the copy in the gallery does not.
+ */
+export async function findLocalCopies(urls: string[]): Promise<Record<string, string>> {
+  const wanted = [...new Set(urls.filter(Boolean))];
+  if (wanted.length === 0) return {};
+
+  const rows: Array<Pick<OutputRow, 'original_url' | 'value'>> = isTauriRuntime()
+    ? await (
+        await initDatabase()
+      ).select<Pick<OutputRow, 'original_url' | 'value'>>(
+        `SELECT original_url, value FROM outputs WHERE original_url IN (${wanted
+          .map(() => '?')
+          .join(', ')}) ORDER BY timestamp ASC`,
+        wanted
+      )
+    : webOutputs.filter((output) => output.original_url && wanted.includes(output.original_url));
+
+  const copies: Record<string, string> = {};
+  rows.forEach((row) => {
+    // A copy is only useful when it is not the URL itself.
+    if (row.original_url && row.value && row.value !== row.original_url) {
+      copies[row.original_url] = row.value;
+    }
+  });
+  return copies;
+}
+
+/**
  * Delete an output by ID
  */
 export async function deleteOutput(id: number): Promise<void> {
@@ -463,6 +492,7 @@ export default {
   saveOutput,
   getOutputs,
   getOutputById,
+  findLocalCopies,
   deleteOutput,
   clearAllOutputs,
   getOutputStats,

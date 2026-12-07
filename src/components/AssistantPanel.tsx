@@ -695,7 +695,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
     modelProvider === 'All' || entry.provider === modelProvider;
   const activeModelId = model.trim();
 
-  const renderModelOption = (entry: ModelCatalogEntry): JSX.Element => (
+  const renderModelOption = (entry: ModelCatalogEntry): React.JSX.Element => (
     <button
       type="button"
       key={entry.id}

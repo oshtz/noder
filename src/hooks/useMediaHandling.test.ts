@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useMediaHandling } from './useMediaHandling';
-import type { ReactFlowInstance, Node } from 'reactflow';
+import type { ReactFlowInstance, Node } from '@xyflow/react';
 import type { DragEvent } from 'react';
 
 // Mock Tauri invoke

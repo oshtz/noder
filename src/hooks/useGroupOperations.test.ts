@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useGroupOperations } from './useGroupOperations';
-import type { Node } from 'reactflow';
+import type { Node } from '@xyflow/react';
 
 // Mock console.log
 vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -190,17 +190,17 @@ describe('useGroupOperations', () => {
       expect(newNodes[0].type).toBe('group');
       expect(newNodes[0].id).toMatch(/^group-/);
 
-      // Selected nodes should have parentNode set
+      // Selected nodes should have parentId set
       const node1 = newNodes.find((n) => n.id === '1');
       const node2 = newNodes.find((n) => n.id === '2');
-      expect(node1?.parentNode).toBe(newNodes[0].id);
-      expect(node2?.parentNode).toBe(newNodes[0].id);
+      expect(node1?.parentId).toBe(newNodes[0].id);
+      expect(node2?.parentId).toBe(newNodes[0].id);
       expect(node1?.extent).toBe('parent');
       expect(node2?.extent).toBe('parent');
 
       // Unselected node should remain unchanged
       const node3 = newNodes.find((n) => n.id === '3');
-      expect(node3?.parentNode).toBeUndefined();
+      expect(node3?.parentId).toBeUndefined();
     });
 
     it('should calculate correct group bounds', () => {
@@ -254,9 +254,9 @@ describe('useGroupOperations', () => {
 
       const newNodes = mockSetNodes.mock.calls[0][0] as Node[];
 
-      // The existing group should not have parentNode
+      // The existing group should not have parentId
       const existingGroup = newNodes.find((n) => n.id === 'existing-group');
-      expect(existingGroup?.parentNode).toBeUndefined();
+      expect(existingGroup?.parentId).toBeUndefined();
     });
 
     it('should deselect all nodes after grouping', () => {
@@ -308,12 +308,12 @@ describe('useGroupOperations', () => {
       const groupNode = createGroupNode('group-1', 100, 100, false);
       const childNode1: Node = {
         ...createNode('child-1', 50, 90, false),
-        parentNode: 'group-1',
+        parentId: 'group-1',
         extent: 'parent',
       };
       const childNode2: Node = {
         ...createNode('child-2', 150, 90, false),
-        parentNode: 'group-1',
+        parentId: 'group-1',
         extent: 'parent',
       };
       const nodes = [groupNode, childNode1, childNode2];
@@ -339,11 +339,11 @@ describe('useGroupOperations', () => {
       // Group node should be removed
       expect(newNodes.find((n) => n.id === 'group-1')).toBeUndefined();
 
-      // Children should have parentNode removed
+      // Children should have parentId removed
       const child1 = newNodes.find((n) => n.id === 'child-1');
       const child2 = newNodes.find((n) => n.id === 'child-2');
-      expect(child1?.parentNode).toBeUndefined();
-      expect(child2?.parentNode).toBeUndefined();
+      expect(child1?.parentId).toBeUndefined();
+      expect(child2?.parentId).toBeUndefined();
       expect(child1?.extent).toBeUndefined();
       expect(child2?.extent).toBeUndefined();
     });
@@ -352,7 +352,7 @@ describe('useGroupOperations', () => {
       const groupNode = createGroupNode('group-1', 100, 100, false);
       const childNode: Node = {
         ...createNode('child-1', 50, 90, false), // Relative to group
-        parentNode: 'group-1',
+        parentId: 'group-1',
         extent: 'parent',
       };
       const nodes = [groupNode, childNode];
@@ -404,7 +404,7 @@ describe('useGroupOperations', () => {
       const groupNode = createGroupNode('group-1', 100, 100, true);
       const childNode: Node = {
         ...createNode('child-1', 50, 90, false),
-        parentNode: 'group-1',
+        parentId: 'group-1',
         extent: 'parent',
       };
       const nodes = [groupNode, childNode];

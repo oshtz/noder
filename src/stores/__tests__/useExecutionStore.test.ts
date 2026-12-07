@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useExecutionStore } from '../useExecutionStore';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 
 describe('useExecutionStore', () => {
   beforeEach(() => {

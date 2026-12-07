@@ -1,5 +1,9 @@
+/**
+ * MediaNode - Holds an image, video or audio file (or URL) for other nodes to use.
+ */
+
 import React, { useState, useEffect, useRef, CSSProperties } from 'react';
-import { Position } from 'reactflow';
+import { Position } from '@xyflow/react';
 import { FaMusic } from 'react-icons/fa';
 import BaseNode from '../../components/BaseNode';
 import { NodeSettingsPopover } from '../../components/NodeSettingsPopover';
@@ -7,14 +11,18 @@ import { SchemaForm } from '../../components/SchemaForm';
 import NodeSettingsClipboard from '../../components/NodeSettingsClipboard';
 import { HANDLE_TYPES, HandleDataType } from '../../constants/handleTypes';
 import { invoke } from '@tauri-apps/api/core';
-import { getNodeSchema, parseNodeData, NodeSchema } from '../nodeSchemas';
+import { getNodeSchema, NodeSchema, NodeSchemaDefinition } from '../nodeSchemas';
 import {
   uploadFileToReplicate,
   deleteFileFromReplicate,
   shouldUploadFile,
   isCacheValid,
 } from '../../utils/replicateFiles';
-import { on, emit } from '../../utils/eventBus';
+import { on } from '../../utils/eventBus';
+import { updateNodeData } from '../../utils/nodeData';
+import { useNodeForm } from '../../hooks/useNodeForm';
+import { useMediaPreviewStore } from '../../stores/useMediaPreviewStore';
+import { useSettingsStore } from '../../stores/useSettingsStore';
 
 import { logger } from '../../utils/logger';
 // =============================================================================
@@ -46,7 +54,6 @@ interface MediaNodeData {
   onRemove?: (id: string) => void;
   mediaPath?: string;
   mediaType?: MediaType;
-  convertedSrc?: string;
   replicateFileId?: string | null;
   replicateUrl?: string | null;
   replicateExpiresAt?: string | null;
@@ -69,18 +76,12 @@ interface CreateNodeParams {
 
 interface ContentChangedEvent {
   detail: {
-    targetId: string;
-    content: {
-      type: string;
-      value: string;
+    targetId?: string;
+    content?: {
+      type?: string;
+      value?: unknown;
     };
   };
-}
-
-interface CacheInfo {
-  replicateUrl: string | null;
-  replicateExpiresAt: string | null;
-  uploadedMediaPath: string | null;
 }
 
 // =============================================================================
@@ -90,231 +91,184 @@ interface CacheInfo {
 export const NODE_TYPE = 'media';
 const definition = getNodeSchema(NODE_TYPE) as NodeSchema;
 const handles: HandleDefinition[] = (definition?.handles as HandleDefinition[]) || [];
+const MEDIA_TYPES: MediaType[] = ['image', 'video', 'audio'];
+
+/** A source the webview can display as it is. */
+const isUrl = (path: string): boolean =>
+  path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:');
+
+/** The Replicate upload belongs to one file; a new file starts without one. */
+const CLEARED_UPLOAD = {
+  replicateFileId: null,
+  replicateUrl: null,
+  replicateExpiresAt: null,
+  uploadedMediaPath: null,
+};
 
 // =============================================================================
 // MediaNode Component
 // =============================================================================
 
 const MediaNode: React.FC<MediaNodeProps> = ({ id, data, selected = false }) => {
-  const [formState, setFormState] = useState<FormState>(
-    () => parseNodeData(definition, data) as FormState
+  const { formState, settings, applyForm } = useNodeForm<FormState>(
+    id,
+    definition as unknown as NodeSchemaDefinition,
+    data
   );
-  const [mediaPath, setMediaPath] = useState(data.mediaPath || '');
-  const [mediaType, setMediaType] = useState<MediaType>((data.mediaType as MediaType) || 'image');
+  const mediaPath = typeof data.mediaPath === 'string' ? data.mediaPath : '';
+  const mediaType: MediaType = MEDIA_TYPES.includes(data.mediaType as MediaType)
+    ? (data.mediaType as MediaType)
+    : 'image';
+  const replicateUrl = data.replicateUrl || null;
+  const hasReplicateKey = useSettingsStore((state) => !!state.replicateApiKey);
+  const setPreview = useMediaPreviewStore((state) => state.setPreview);
+
   const [convertedSrc, setConvertedSrc] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [replicateFileId, setReplicateFileId] = useState<string | null>(
-    data.replicateFileId || null
-  );
-  const [replicateUrl, setReplicateUrl] = useState<string | null>(data.replicateUrl || null);
-  const [replicateExpiresAt, setReplicateExpiresAt] = useState<string | null>(
-    data.replicateExpiresAt || null
-  );
-  const [uploadedMediaPath, setUploadedMediaPath] = useState<string | null>(
-    data.uploadedMediaPath || null
-  );
   const [uploadStatus, setUploadStatus] = useState<UploadStatus>(
     data.replicateUrl ? 'uploaded' : 'idle'
   );
   const dataRef = useRef(data);
-  const uploadStateRef = useRef({
-    replicateFileId: data.replicateFileId || null,
-    replicateUrl: data.replicateUrl || null,
-    replicateExpiresAt: data.replicateExpiresAt || null,
-    uploadedMediaPath: data.uploadedMediaPath || null,
-  });
+  dataRef.current = data;
 
+  // Load a local file as a data URL for the preview; URLs are shown directly.
   useEffect(() => {
-    dataRef.current = data;
-  }, [data]);
+    let cancelled = false;
+    setError('');
 
-  useEffect(() => {
-    uploadStateRef.current = {
-      replicateFileId,
-      replicateUrl,
-      replicateExpiresAt,
-      uploadedMediaPath,
-    };
-  }, [replicateFileId, replicateUrl, replicateExpiresAt, uploadedMediaPath]);
-
-  // Sync local state with data prop when it changes (e.g., from gallery drag-drop)
-  useEffect(() => {
-    if (data.mediaPath && data.mediaPath !== mediaPath) {
-      logger.debug('[MediaNode] Syncing mediaPath from data prop:', data.mediaPath);
-      setMediaPath(data.mediaPath);
+    if (!mediaPath) {
+      setConvertedSrc('');
+      setPreview(id, null);
+      setLoading(false);
+      return undefined;
     }
-    if (data.mediaType && data.mediaType !== mediaType) {
-      logger.debug('[MediaNode] Syncing mediaType from data prop:', data.mediaType);
-      setMediaType(data.mediaType);
+
+    if (isUrl(mediaPath)) {
+      setConvertedSrc(mediaPath);
+      setPreview(id, mediaPath);
+      setLoading(false);
+      return undefined;
     }
-  }, [data.mediaPath, data.mediaType, mediaPath, mediaType]);
 
-  // Check if a path is a URL
-  const isUrl = (path: string): boolean => {
-    return (
-      path &&
-      (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:'))
-    );
-  };
-
-  // Load file as base64 for local preview, or use URL directly
-  useEffect(() => {
-    if (mediaPath) {
-      const nodeData = dataRef.current as MediaNodeData;
-
-      // If it's a URL, use it directly
-      if (isUrl(mediaPath)) {
-        logger.debug('[MediaNode] Using URL directly:', mediaPath);
-        setConvertedSrc(mediaPath);
-        nodeData.convertedSrc = mediaPath;
+    setLoading(true);
+    invoke<string>('read_file_as_base64', { filePath: mediaPath })
+      .then((dataUrl) => {
+        if (cancelled) return;
+        setConvertedSrc(dataUrl);
+        setPreview(id, dataUrl);
         setLoading(false);
-        setError('');
-        return;
-      }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        logger.error('Error loading media file:', err);
+        setConvertedSrc('');
+        setPreview(id, null);
+        setError('Failed to load media file');
+        setLoading(false);
+      });
 
-      // Otherwise, load local file as base64
-      setLoading(true);
-      setError('');
-      invoke<string>('read_file_as_base64', { filePath: mediaPath })
-        .then((dataUrl) => {
-          setConvertedSrc(dataUrl);
-          nodeData.convertedSrc = dataUrl;
-          setLoading(false);
-        })
-        .catch((err) => {
-          logger.error('Error loading media file:', err);
-          setError('Failed to load media file');
-          setLoading(false);
-        });
-    }
-  }, [mediaPath]);
+    return () => {
+      cancelled = true;
+    };
+  }, [id, mediaPath, setPreview]);
 
-  // Auto-upload to Replicate when file changes (respects autoUpload setting)
+  useEffect(() => () => setPreview(id, null), [id, setPreview]);
+
+  // Upload local files to Replicate ahead of a run (respects the autoUpload
+  // setting). A run uploads on demand anyway, so a failure here only shows in
+  // the upload status.
   useEffect(() => {
-    if (!mediaPath || !shouldUploadFile(mediaPath) || formState.autoUpload !== 'true') {
-      return;
+    if (
+      !mediaPath ||
+      !hasReplicateKey ||
+      !shouldUploadFile(mediaPath) ||
+      formState.autoUpload !== 'true'
+    ) {
+      return undefined;
     }
+
+    let cancelled = false;
 
     const uploadFile = async (): Promise<void> => {
       try {
-        const nodeData = dataRef.current as MediaNodeData;
-        const uploadState = uploadStateRef.current;
-
-        // Check if we have a valid cached URL for this file
-        const cacheInfo: CacheInfo = {
-          replicateUrl: nodeData.replicateUrl || uploadState.replicateUrl,
-          replicateExpiresAt: nodeData.replicateExpiresAt || uploadState.replicateExpiresAt,
-          uploadedMediaPath: nodeData.uploadedMediaPath || uploadState.uploadedMediaPath,
-        };
-
-        const cacheValid = await isCacheValid(cacheInfo, mediaPath);
+        const current = dataRef.current;
+        const cacheValid = await isCacheValid(
+          {
+            replicateUrl: current.replicateUrl || null,
+            replicateExpiresAt: current.replicateExpiresAt || null,
+            uploadedMediaPath: current.uploadedMediaPath || null,
+          },
+          mediaPath,
+          false
+        );
+        if (cancelled) return;
 
         if (cacheValid) {
-          logger.debug(`[MediaNode] Using cached Replicate URL for node ${id}`);
-          // Ensure local state matches cached data
-          if (nodeData.replicateUrl && nodeData.replicateUrl !== uploadState.replicateUrl) {
-            setReplicateUrl(nodeData.replicateUrl);
-          }
-          if (
-            nodeData.replicateFileId &&
-            nodeData.replicateFileId !== uploadState.replicateFileId
-          ) {
-            setReplicateFileId(nodeData.replicateFileId);
-          }
           setUploadStatus('uploaded');
           return;
         }
 
         setUploadStatus('uploading');
-        logger.debug(`[MediaNode] Auto-uploading file for node ${id}`);
+        logger.debug(`[MediaNode] Uploading file for node ${id}`);
 
-        // Delete old file if exists
-        if (uploadState.replicateFileId) {
-          await deleteFileFromReplicate(uploadState.replicateFileId);
+        // The previous upload is for a different file or has expired.
+        if (current.replicateFileId) {
+          await deleteFileFromReplicate(current.replicateFileId);
         }
 
-        // Upload new file
         const result = await uploadFileToReplicate(mediaPath, mediaType);
+        if (cancelled) return;
 
-        setReplicateFileId(result.id);
-        setReplicateUrl(result.url);
-        setReplicateExpiresAt(result.expiresAt);
-        setUploadedMediaPath(mediaPath);
-        setUploadStatus('uploaded');
-
-        // Store in node data and update parent state
-        nodeData.replicateFileId = result.id;
-        nodeData.replicateUrl = result.url;
-        nodeData.replicateExpiresAt = result.expiresAt;
-        nodeData.uploadedMediaPath = mediaPath;
-
-        // Emit event to update the node in parent state
-        emit('nodeDataUpdated', {
-          nodeId: id,
-          updates: {
-            replicateFileId: result.id,
-            replicateUrl: result.url,
-            replicateExpiresAt: result.expiresAt,
-            uploadedMediaPath: mediaPath,
-          },
+        updateNodeData(id, {
+          replicateFileId: result.id,
+          replicateUrl: result.url,
+          replicateExpiresAt: result.expiresAt,
+          uploadedMediaPath: mediaPath,
         });
-
-        logger.debug(`[MediaNode] File uploaded successfully for node ${id}:`, result.url);
+        setUploadStatus('uploaded');
       } catch (err) {
+        if (cancelled) return;
         logger.error(`[MediaNode] Failed to upload file for node ${id}:`, err);
         setUploadStatus('error');
-        setError('Failed to upload to Replicate');
       }
     };
 
     uploadFile();
-  }, [mediaPath, mediaType, id, formState.autoUpload]);
 
-  // Cleanup on unmount
-  useEffect(() => {
     return () => {
-      if (replicateFileId) {
-        logger.debug(`[MediaNode] Cleaning up file for node ${id}`);
-        deleteFileFromReplicate(replicateFileId).catch((err) => {
-          logger.warn(`[MediaNode] Cleanup failed for node ${id}:`, err);
-        });
-      }
+      cancelled = true;
     };
-  }, [replicateFileId, id]);
+  }, [mediaPath, mediaType, id, formState.autoUpload, hasReplicateKey]);
 
-  // Listen for content changes from upload
+  // A file sent to this node (upload button, upstream output) becomes its media.
   useEffect(() => {
     const handleContentChange = (event: ContentChangedEvent): void => {
-      if (event.detail.targetId === id) {
-        const { type, value } = event.detail.content;
-        const nodeData = dataRef.current as MediaNodeData;
+      const { targetId, content } = event.detail || {};
+      if (targetId !== id) return;
+      const type = content?.type as MediaType;
+      if (!MEDIA_TYPES.includes(type) || typeof content?.value !== 'string') return;
 
-        setMediaType(type as MediaType);
-        setMediaPath(value);
-        nodeData.mediaType = type as MediaType;
-        nodeData.mediaPath = value;
+      const current = dataRef.current;
+      if (current.mediaPath === content.value && current.mediaType === type) return;
 
-        // Reset Replicate state when new file is loaded
-        setReplicateFileId(null);
-        setReplicateUrl(null);
-        setReplicateExpiresAt(null);
-        setUploadedMediaPath(null);
-        setUploadStatus('idle');
-      }
+      updateNodeData(id, { mediaType: type, mediaPath: content.value, ...CLEARED_UPLOAD });
+      setUploadStatus('idle');
     };
 
-    const offNodeContentChanged = on(
-      'nodeContentChanged',
-      handleContentChange as (event: unknown) => void
-    );
-    return () => offNodeContentChanged();
+    return on('nodeContentChanged', handleContentChange as (event: unknown) => void);
   }, [id]);
 
-  // Use static handles from schema - no dynamic changes needed
-  const staticHandles = handles;
+  /** Settings edits: changing the file drops the upload made for the old one. */
+  const handleFormChange = (next: Record<string, unknown>): void => {
+    if (typeof next.mediaPath === 'string' && next.mediaPath !== mediaPath) {
+      updateNodeData(id, CLEARED_UPLOAD);
+      setUploadStatus('idle');
+    }
+    applyForm(next);
+  };
 
-  const renderMedia = (): JSX.Element => {
+  const renderMedia = (): React.JSX.Element => {
     const showUploadBadge = formState.showUploadStatus === 'true';
     const shouldAutoPlay = formState.autoPlay === 'true';
     const shouldLoop = formState.loop === 'true';
@@ -500,11 +454,10 @@ const MediaNode: React.FC<MediaNodeProps> = ({ id, data, selected = false }) => 
         data={{
           ...data,
           title: data.title || 'Media',
-          metadata: mediaType ? mediaType.charAt(0).toUpperCase() + mediaType.slice(1) : 'Media',
+          metadata: mediaType.charAt(0).toUpperCase() + mediaType.slice(1),
         }}
         selected={selected}
-        handles={staticHandles}
-        onSettingsClick={() => {}}
+        handles={handles}
         contentStyle={{
           padding: 0,
           borderRadius: '16px',
@@ -539,28 +492,9 @@ const MediaNode: React.FC<MediaNodeProps> = ({ id, data, selected = false }) => 
         </div>
       </BaseNode>
 
-      <NodeSettingsPopover
-        isOpen={selected && !data.usePersistentInspector}
-        onClose={() => {}}
-        title="Media Settings"
-        renderToPortal={true}
-      >
-        <NodeSettingsClipboard
-          nodeType={NODE_TYPE}
-          values={formState}
-          onApply={(next) => {
-            setFormState(next as FormState);
-            Object.assign(data, next);
-          }}
-        />
-        <SchemaForm
-          definition={definition}
-          values={formState}
-          onChange={(next) => {
-            setFormState(next as FormState);
-            Object.assign(data, next);
-          }}
-        />
+      <NodeSettingsPopover nodeId={id} isOpen={selected} title="Media Settings">
+        <NodeSettingsClipboard nodeType={NODE_TYPE} values={settings} onApply={handleFormChange} />
+        <SchemaForm definition={definition} values={formState} onChange={handleFormChange} />
         <div
           style={{
             marginTop: '16px',
@@ -577,7 +511,11 @@ const MediaNode: React.FC<MediaNodeProps> = ({ id, data, selected = false }) => 
             <div>File: {mediaPath ? mediaPath.split(/[/\\]/).pop() : 'No file loaded'}</div>
             {replicateUrl && <div style={{ color: '#4ade80' }}>Uploaded to Replicate</div>}
             {uploadStatus === 'uploading' && <div style={{ color: '#fbbf24' }}>Uploading...</div>}
-            {uploadStatus === 'error' && <div style={{ color: '#ef4444' }}>Upload failed</div>}
+            {uploadStatus === 'error' && (
+              <div style={{ color: '#ef4444' }}>
+                Upload to Replicate failed. It will be retried when the workflow runs.
+              </div>
+            )}
           </div>
         </div>
       </NodeSettingsPopover>

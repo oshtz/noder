@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useWorkflowExecution, type FailedNode } from './useWorkflowExecution';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 
 describe('useWorkflowExecution', () => {
   describe('initial state', () => {

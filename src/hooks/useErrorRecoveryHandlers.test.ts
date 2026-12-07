@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useErrorRecoveryHandlers, ErrorRecoveryHandlersConfig } from './useErrorRecoveryHandlers';
-import type { Node } from 'reactflow';
+import type { Node } from '@xyflow/react';
 
 describe('useErrorRecoveryHandlers', () => {
   let mockSetNodes: ReturnType<typeof vi.fn>;

@@ -1,18 +1,23 @@
-import React, { useState, useEffect, useCallback, MouseEvent } from 'react';
-import { useEdges, Edge } from 'reactflow';
-import { invoke } from '@tauri-apps/api/core';
+/**
+ * UpscalerNode - Upscales a connected image (or an image URL).
+ */
+
+import React, { useState, useCallback, MouseEvent } from 'react';
+import { Position } from '@xyflow/react';
 import BaseNode from '../../components/BaseNode';
+import { OutputStrip } from '../../components/OutputStrip';
+import { useOutputItems } from '../../hooks/useOutputItems';
+import { useMediaSrc } from '../../hooks/useLocalMediaSrc';
 import { SchemaForm } from '../../components/SchemaForm';
 import { NodeSettingsPopover } from '../../components/NodeSettingsPopover';
-import { ReplicateModelPicker } from '../../components/ReplicateModelPicker';
 import NodeSettingsClipboard from '../../components/NodeSettingsClipboard';
-import { HANDLE_TYPES, HandleDataType } from '../../constants/handleTypes';
-import { getNodeSchema, parseNodeData, NodeSchemaDefinition } from '../nodeSchemas';
-import { emit, on } from '../../utils/eventBus';
-import { fetchModelSchema, buildReplicateInput } from '../../utils/replicateSchemaCache';
-import { Position } from 'reactflow';
+import { HandleDataType } from '../../constants/handleTypes';
+import { getNodeSchema, NodeSchemaDefinition } from '../nodeSchemas';
+import { useNodeForm } from '../../hooks/useNodeForm';
+import { useNodeRun } from '../../hooks/useNodeRun';
+import { modelBadge } from '../../utils/nodeData';
+import { ModelPickerOverlay, NodeErrorBanner } from './nodeShared';
 
-import { logger } from '../../utils/logger';
 // =============================================================================
 // Types
 // =============================================================================
@@ -33,7 +38,6 @@ interface UpscalerNodeData {
   prompt?: string;
   scale?: number;
   imageUrl?: string;
-  inputImages?: string[];
   output: string | null;
   status: string;
   metadata?: string;
@@ -51,24 +55,8 @@ interface CreateNodeParams {
   handleRemoveNode: (id: string) => void;
   position?: { x: number; y: number };
   defaultModel?: string;
-}
-
-interface ContentPayload {
-  type: string;
-  value?: string;
-  url?: string;
-  model?: string;
-  fromWorkflow?: boolean;
-}
-
-interface NodeContentChangedEvent {
-  detail: {
-    sourceId?: string;
-    targetId?: string;
-    sourceHandle?: string;
-    targetHandle?: string;
-    content?: ContentPayload;
-  };
+  /** Provider the default model runs on (from Settings). */
+  defaultProvider?: string;
 }
 
 interface FormState {
@@ -77,13 +65,6 @@ interface FormState {
   scale?: number;
   imageUrl?: string;
   [key: string]: unknown;
-}
-
-interface Prediction {
-  id: string;
-  status: string;
-  output?: string | string[];
-  error?: string;
 }
 
 // =============================================================================
@@ -103,6 +84,7 @@ export const createNode = ({
   handleRemoveNode,
   position,
   defaultModel,
+  defaultProvider,
 }: CreateNodeParams): {
   id: string;
   type: string;
@@ -120,6 +102,7 @@ export const createNode = ({
     handles,
     ...definition.defaults,
     ...(defaultModel ? { model: defaultModel } : {}),
+    ...(defaultModel && defaultProvider ? { provider: defaultProvider } : {}),
     output: null,
     status: 'idle',
   } as UpscalerNodeData,
@@ -130,211 +113,17 @@ export const createNode = ({
 // =============================================================================
 
 const UpscalerNode: React.FC<UpscalerNodeProps> = ({ id, data, selected = false }) => {
-  const edges = useEdges();
-  const [formState, setFormState] = useState<FormState>(
-    () => parseNodeData(definition, data) as FormState
-  );
-  const [status, setStatus] = useState<string>('idle');
-  const [error, setError] = useState<string | null>(null);
-  const [outputUrl, setOutputUrl] = useState<string | null>(data.output || null);
-  const [inputImages, setInputImages] = useState<string[]>(data.inputImages || []);
-  const [_isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const { formState, settings, applyForm } = useNodeForm<FormState>(id, definition, data);
+  const { isProcessing, error, handleGenerate } = useNodeRun(id, data);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState<boolean>(false);
+  // An output that failed to load is hidden, not deleted: the file may be back later.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (data.output && data.output !== outputUrl) {
-      setOutputUrl(data.output);
-    }
-  }, [data.output, outputUrl]);
-
-  // Listen for input from connected nodes
-  useEffect(() => {
-    const handleNodeContentChanged = (event: NodeContentChangedEvent): void => {
-      const { targetId, content, targetHandle } = event.detail;
-
-      if (targetId === id && targetHandle === 'in') {
-        if (content?.type === HANDLE_TYPES.TEXT.type) {
-          const nextPrompt = content.value || '';
-          setFormState((prev) => {
-            const next = { ...prev, prompt: nextPrompt };
-            data.prompt = nextPrompt;
-            return next;
-          });
-        } else if (content?.type === HANDLE_TYPES.IMAGE.type) {
-          const imgUrl = content.value || content.url;
-          if (!imgUrl) return;
-          setInputImages([imgUrl]);
-          data.inputImages = [imgUrl];
-        }
-      }
-    };
-
-    const offNodeContentChanged = on(
-      'nodeContentChanged',
-      handleNodeContentChanged as (event: unknown) => void
-    );
-    return () => offNodeContentChanged();
-  }, [id, data]);
-
-  // Clear input images when edges change
-  useEffect(() => {
-    const handleEdgesChange = (): void => {
-      const imageEdges = edges.filter((e: Edge) => e.target === id && e.targetHandle === 'in');
-
-      if (imageEdges.length === 0) {
-        setInputImages([]);
-        data.inputImages = [];
-      }
-    };
-
-    const offEdgesChange = on('edgesChange', handleEdgesChange);
-    return () => offEdgesChange();
-  }, [data, edges, id]);
-
-  // Close model picker when clicking outside
-  useEffect(() => {
-    if (!isModelPickerOpen) return;
-
-    const handleClickOutside = (event: globalThis.MouseEvent): void => {
-      const target = event.target as Element;
-      const modelPicker = target.closest('.replicate-model-picker');
-      const metadataBadge = target.closest('.node-metadata-badge');
-
-      if (!modelPicker && !metadataBadge) {
-        setIsModelPickerOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isModelPickerOpen]);
-
-  const dispatchOutput = useCallback(
-    (value: string): void => {
-      const outgoing = edges.filter(
-        (edge: Edge) => edge.source === id && edge.sourceHandle === 'out'
-      );
-
-      const payload: ContentPayload = {
-        type: HANDLE_TYPES.IMAGE.type,
-        value,
-        model: formState.model,
-        fromWorkflow: true,
-      };
-
-      outgoing.forEach((edge: Edge) => {
-        emit('nodeContentChanged', {
-          sourceId: id,
-          targetId: edge.target,
-          sourceHandle: edge.sourceHandle,
-          targetHandle: edge.targetHandle,
-          content: payload,
-        });
-      });
-    },
-    [edges, id, formState.model]
-  );
-
-  const handleGenerate = async (): Promise<void> => {
-    setStatus('processing');
-    setError(null);
-
-    try {
-      if (!formState.model.trim()) {
-        throw new Error('Please specify a model');
-      }
-
-      const fallbackImage = formState.imageUrl?.trim();
-      const collectedImages =
-        inputImages.length > 0 ? inputImages : fallbackImage ? [fallbackImage] : [];
-
-      if (collectedImages.length === 0) {
-        throw new Error('Connect an image or provide an image URL');
-      }
-
-      let input: Record<string, unknown> | null = null;
-
-      try {
-        const schema = await fetchModelSchema(formState.model);
-        const connectedInputs = {
-          text: formState.prompt?.trim() ? [formState.prompt.trim()] : [],
-          image: collectedImages,
-          video: [] as string[],
-          audio: [] as string[],
-        };
-        input = buildReplicateInput(schema, connectedInputs, formState);
-      } catch (schemaError) {
-        logger.warn(`[Upscaler] Schema fetch failed, using fallback:`, schemaError);
-        input = { image: collectedImages[0] };
-        if (formState.prompt?.trim()) {
-          input.prompt = formState.prompt.trim();
-        }
-        if (formState.scale) {
-          input.scale = formState.scale;
-        }
-      }
-
-      logger.debug('Creating Replicate upscaler prediction:', {
-        model: formState.model,
-        input,
-      });
-
-      const prediction = (await invoke('replicate_create_prediction', {
-        model: formState.model,
-        input,
-      })) as Prediction;
-
-      let currentPrediction = prediction;
-      const maxAttempts = 120;
-      let attempts = 0;
-
-      while (
-        currentPrediction.status !== 'succeeded' &&
-        currentPrediction.status !== 'failed' &&
-        currentPrediction.status !== 'canceled' &&
-        attempts < maxAttempts
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        currentPrediction = (await invoke('replicate_get_prediction', {
-          predictionId: currentPrediction.id,
-        })) as Prediction;
-        attempts++;
-      }
-
-      if (currentPrediction.status === 'succeeded') {
-        const output = currentPrediction.output;
-        let result: string;
-
-        if (Array.isArray(output) && output.length > 0) {
-          result = output[0];
-        } else if (typeof output === 'string') {
-          result = output;
-        } else {
-          throw new Error('Unexpected output format');
-        }
-
-        data.output = result;
-        data.metadata = formState.model.split('/').pop() || formState.model;
-        setOutputUrl(result);
-        dispatchOutput(result);
-      } else if (currentPrediction.status === 'failed') {
-        throw new Error(currentPrediction.error || 'Prediction failed');
-      } else if (currentPrediction.status === 'canceled') {
-        throw new Error('Prediction was canceled');
-      } else {
-        throw new Error('Prediction timed out');
-      }
-    } catch (e) {
-      logger.error('Error upscaling image:', e);
-      const errorMessage = e instanceof Error ? e.message : String(e);
-      setError(errorMessage || 'Failed to run model');
-    } finally {
-      setStatus('idle');
-    }
-  };
-
-  // Only show output if we have actual upscaled result from API
-  const previewUrl = outputUrl || null;
+  const results = useOutputItems(id, data);
+  // The saved copy outlives the provider's URL.
+  const output = useMediaSrc(results.activeSource, results.activeValue).src;
+  const previewUrl = output && output !== failedUrl ? output : null;
+  const closeModelPicker = useCallback(() => setIsModelPickerOpen(false), []);
 
   return (
     <>
@@ -343,42 +132,23 @@ const UpscalerNode: React.FC<UpscalerNodeProps> = ({ id, data, selected = false 
         data={{
           ...data,
           title: 'Upscaler',
-          metadata: data.metadata || (formState.model ? formState.model.split('/').pop() : null),
+          metadata: data.metadata || modelBadge(formState.model),
           onMetadataClick: () => setIsModelPickerOpen(true),
         }}
         handles={handles}
         selected={selected}
         error={error}
-        isLoading={status === 'processing'}
-        onSettingsClick={() => setIsSettingsOpen(true)}
+        isLoading={isProcessing}
       >
-        {isModelPickerOpen && (
-          <div
-            style={{
-              position: 'absolute',
-              top: '40px',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              zIndex: 10000,
-              minWidth: '300px',
-            }}
-            className="nodrag"
-            onClick={(e: MouseEvent<HTMLDivElement>) => e.stopPropagation()}
-          >
-            <ReplicateModelPicker
-              value={formState.model}
-              onChange={(newModel: string) => {
-                const next = { ...formState, model: newModel };
-                setFormState(next);
-                data.model = newModel;
-                data.metadata = newModel.split('/').pop();
-                setIsModelPickerOpen(false);
-              }}
-              placeholder="Search for upscaler models..."
-              collectionSlug={null}
-            />
-          </div>
-        )}
+        <ModelPickerOverlay
+          nodeId={id}
+          isOpen={isModelPickerOpen}
+          onClose={closeModelPicker}
+          value={formState.model}
+          modelType="upscaler"
+          placeholder="Search for upscaler models..."
+        />
+        <OutputStrip results={results} kind="image" />
         <div
           style={{
             position: 'absolute',
@@ -394,7 +164,7 @@ const UpscalerNode: React.FC<UpscalerNodeProps> = ({ id, data, selected = false 
               src={previewUrl}
               alt="Upscaled preview"
               className="node-preview-image nodrag"
-              onError={() => setOutputUrl(null)}
+              onError={() => setFailedUrl(output)}
             />
           ) : (
             <div
@@ -405,50 +175,26 @@ const UpscalerNode: React.FC<UpscalerNodeProps> = ({ id, data, selected = false 
                 padding: '0 16px',
               }}
             >
-              Connect an image to upscale
+              {isProcessing ? 'Upscaling...' : 'Connect an image to upscale'}
             </div>
           )}
         </div>
+        <NodeErrorBanner error={error} />
       </BaseNode>
 
-      <NodeSettingsPopover
-        isOpen={selected && !data.usePersistentInspector}
-        onClose={() => {}}
-        title="Upscaler Settings"
-        renderToPortal={true}
-      >
-        <NodeSettingsClipboard
-          nodeType={NODE_TYPE}
-          values={formState}
-          onApply={(next: FormState) => {
-            setFormState(next);
-            Object.assign(data, next);
-            if (next.model) {
-              data.metadata = next.model.split('/').pop();
-            }
-          }}
-        />
-        <SchemaForm
-          definition={definition}
-          values={formState}
-          onChange={(next: FormState) => {
-            setFormState(next);
-            Object.assign(data, next);
-            if (next.model) {
-              data.metadata = next.model.split('/').pop();
-            }
-          }}
-        />
+      <NodeSettingsPopover nodeId={id} isOpen={selected} title="Upscaler Settings">
+        <NodeSettingsClipboard nodeType={NODE_TYPE} values={settings} onApply={applyForm} />
+        <SchemaForm definition={definition} values={formState} onChange={applyForm} />
         <button
           className="primary-button"
           onClick={(e: MouseEvent<HTMLButtonElement>) => {
             e.preventDefault();
             handleGenerate();
           }}
-          disabled={status === 'processing'}
+          disabled={isProcessing}
           style={{ marginTop: 12, width: '100%' }}
         >
-          {status === 'processing' ? 'Upscaling...' : 'Run Upscaler'}
+          {isProcessing ? 'Upscaling...' : 'Run Upscaler'}
         </button>
       </NodeSettingsPopover>
     </>

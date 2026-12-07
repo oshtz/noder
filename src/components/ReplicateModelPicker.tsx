@@ -6,6 +6,7 @@ import {
 } from '../utils/replicateModelListCache';
 import {
   getImageModels as getOpenRouterImageModels,
+  getTextModels as getOpenRouterTextModels,
   unsubscribe as unsubscribeOpenRouter,
 } from '../utils/openrouterModelCache';
 import {
@@ -47,10 +48,23 @@ interface UnifiedModel {
 /** Model type for fal.ai category selection */
 type FalModelType = 'image' | 'video' | 'audio';
 
+/** The kind of node the model is being picked for */
+export type PickerModelType = 'text' | 'image' | 'video' | 'audio' | 'upscaler';
+
+/** The provider a picked model came from */
+export type PickedModelSource = 'replicate' | 'openrouter' | 'fal';
+
 interface ModelPickerProps {
   value?: string;
-  onChange: (value: string) => void;
+  /** `source` is set when the model was picked from a provider's list (not typed by hand). */
+  onChange: (value: string, source?: PickedModelSource) => void;
   placeholder?: string;
+  /**
+   * What the model will be used for. Decides which provider lists are offered:
+   * OpenRouter chat models for text, OpenRouter image models for image, and
+   * the matching fal.ai category.
+   */
+  modelType?: PickerModelType;
   /** Which source(s) to show models from */
   source?: ModelSource;
   /** Collection slug for Replicate models */
@@ -118,8 +132,26 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
   placeholder = 'Select or search for a model...',
   source = 'all',
   collectionSlug = null,
-  falModelType = 'image',
+  modelType,
+  falModelType: falModelTypeProp,
 }) => {
+  // Without a modelType the picker keeps its original behaviour (image lists).
+  const openRouterKind: 'text' | 'image' | null =
+    modelType === undefined || modelType === 'image'
+      ? 'image'
+      : modelType === 'text'
+        ? 'text'
+        : null;
+  const falModelType: FalModelType | null =
+    falModelTypeProp ??
+    (modelType === undefined || modelType === 'image' || modelType === 'upscaler'
+      ? 'image'
+      : modelType === 'video'
+        ? 'video'
+        : modelType === 'audio'
+          ? 'audio'
+          : null);
+
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [models, setModels] = useState<UnifiedModel[]>([]);
@@ -204,9 +236,12 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
         if (shouldLoadOpenRouter) {
           hasLoadedRef.current.openrouter = true;
           try {
-            const { models: openrouterModels } = await getOpenRouterImageModels(
-              handleOpenRouterCacheUpdate
-            );
+            const { models: openrouterModels } =
+              openRouterKind === 'text'
+                ? await getOpenRouterTextModels(handleOpenRouterCacheUpdate)
+                : openRouterKind === 'image'
+                  ? await getOpenRouterImageModels(handleOpenRouterCacheUpdate)
+                  : { models: [] as OpenRouterModel[] };
             const unified = openrouterModels.map((m) => toUnifiedModel(m, 'openrouter'));
             allModels.push(...unified);
             logger.debug('[ModelPicker] Loaded', openrouterModels.length, 'OpenRouter models');
@@ -240,8 +275,9 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
 
         // Merge with existing models
         setModels((prev) => {
-          const existingIds = new Set(prev.map((m) => m.id));
-          const newModels = allModels.filter((m) => !existingIds.has(m.id));
+          // The same model id can exist on more than one provider; keep each.
+          const existingIds = new Set(prev.map((m) => `${m.source}:${m.id}`));
+          const newModels = allModels.filter((m) => !existingIds.has(`${m.source}:${m.id}`));
           return [...prev, ...newModels];
         });
       } catch (err) {
@@ -258,6 +294,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
     source,
     collectionSlug,
     falModelType,
+    openRouterKind,
     handleReplicateCacheUpdate,
     handleOpenRouterCacheUpdate,
     handleFalCacheUpdate,
@@ -267,19 +304,22 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
   useEffect(() => {
     return () => {
       unsubscribeReplicate(collectionSlug, handleReplicateCacheUpdate as ReplicateOnUpdateCallback);
-      unsubscribeOpenRouter('image', handleOpenRouterCacheUpdate);
+      if (openRouterKind) unsubscribeOpenRouter(openRouterKind, handleOpenRouterCacheUpdate);
       // Fal unsubscribe based on model type
-      const falCategory: FalModelCategory[] =
-        falModelType === 'image'
-          ? ['text-to-image', 'image-to-image']
-          : falModelType === 'video'
-            ? ['text-to-video', 'image-to-video']
-            : ['text-to-audio', 'text-to-speech'];
-      unsubscribeFal(falCategory, handleFalCacheUpdate as OnFalUpdateCallback);
+      if (falModelType) {
+        const falCategory: FalModelCategory[] =
+          falModelType === 'image'
+            ? ['text-to-image', 'image-to-image']
+            : falModelType === 'video'
+              ? ['text-to-video', 'image-to-video']
+              : ['text-to-audio', 'text-to-speech'];
+        unsubscribeFal(falCategory, handleFalCacheUpdate as OnFalUpdateCallback);
+      }
     };
   }, [
     collectionSlug,
     falModelType,
+    openRouterKind,
     handleReplicateCacheUpdate,
     handleOpenRouterCacheUpdate,
     handleFalCacheUpdate,
@@ -320,7 +360,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
   }, []);
 
   const handleSelect = (model: UnifiedModel): void => {
-    onChange(model.id);
+    onChange(model.id, model.source);
     setSearchTerm('');
     setIsOpen(false);
   };

@@ -1,5 +1,5 @@
 import React, { ComponentType } from 'react';
-import type { Node } from 'reactflow';
+import type { Node } from '@xyflow/react';
 
 import DisplayTextNode, {
   NODE_TYPE as DISPLAY_TEXT_TYPE,
@@ -34,6 +34,13 @@ import ChipNodeComponent, {
   NODE_TYPE as CHIP_TYPE,
   createNode as createChipNode,
 } from './core/ChipNode';
+import ListNode, { NODE_TYPE as LIST_TYPE, createNode as createListNode } from './core/ListNode';
+import ElementNode, {
+  NODE_TYPE as ELEMENT_TYPE,
+  createNode as createElementNode,
+} from './core/ElementNode';
+import MediaToolNode, { TOOL_TYPES, createToolNode } from './core/MediaToolNode';
+import { TOOL_DEFINITIONS } from '../engine/tools';
 import GroupNodeComponent, {
   NODE_TYPE as GROUP_TYPE,
   createNode as createGroupNode,
@@ -73,7 +80,7 @@ export interface NodeDefinition {
   type: string;
   label: string;
   description: string;
-  category: 'Process' | 'Input' | 'Output';
+  category: 'Process' | 'Input' | 'Output' | 'Tools';
   defaultData?: {
     handles?: HandleDefinition[];
   };
@@ -85,6 +92,8 @@ interface NodeCreatorParams {
   handleRemoveNode?: (id: string) => void;
   position?: { x: number; y: number };
   defaultModel?: string;
+  /** Provider the default model runs on (from Settings). */
+  defaultProvider?: string;
   data?: Record<string, unknown>;
   style?: { width: number; height: number };
   className?: string;
@@ -197,6 +206,27 @@ const builtInNodeTypes: Record<string, NodeTypeDefinition> = {
       handles: [],
     },
   },
+  [LIST_TYPE]: {
+    component: withNodeErrorBoundary(asNodeComponent(ListNode), LIST_TYPE),
+    defaultData: {
+      handles: getNodeSchema(LIST_TYPE)?.handles || [],
+    },
+  },
+  [ELEMENT_TYPE]: {
+    component: withNodeErrorBoundary(asNodeComponent(ElementNode), ELEMENT_TYPE),
+    defaultData: {
+      handles: getNodeSchema(ELEMENT_TYPE)?.handles || [],
+    },
+  },
+  ...Object.fromEntries(
+    TOOL_TYPES.map((type) => [
+      type,
+      {
+        component: withNodeErrorBoundary(asNodeComponent(MediaToolNode), type),
+        defaultData: { handles: getNodeSchema(type)?.handles || [] },
+      },
+    ])
+  ),
 };
 
 // =============================================================================
@@ -221,6 +251,9 @@ export const nodeCreators: Record<string, NodeCreator> = {
   [DISPLAY_TEXT_TYPE]: asNodeCreator(createDisplayTextNode),
   [MARKDOWN_TYPE]: asNodeCreator(createMarkdownNode),
   [GROUP_TYPE]: asNodeCreator(createGroupNode),
+  [LIST_TYPE]: asNodeCreator(createListNode),
+  [ELEMENT_TYPE]: asNodeCreator(createElementNode),
+  ...Object.fromEntries(TOOL_TYPES.map((type) => [type, asNodeCreator(createToolNode(type))])),
 };
 
 export const nodeDefinitions: NodeDefinition[] = [
@@ -233,7 +266,8 @@ export const nodeDefinitions: NodeDefinition[] = [
   {
     type: IMAGE_TYPE,
     label: 'Image',
-    description: 'Generate images using AI models (flux, sdxl, stable-diffusion, etc.)',
+    description:
+      'Generate or edit images. Inputs: "in" (prompt text, or images to edit) and "reference" (images that guide the look: a character, a product, a style).',
     category: 'Process',
   },
   {
@@ -245,13 +279,15 @@ export const nodeDefinitions: NodeDefinition[] = [
   {
     type: VIDEO_TYPE,
     label: 'Video',
-    description: 'Generate videos using AI models (minimax/video-01, runway/gen-2, etc.)',
+    description:
+      'Generate video. Inputs: "in" (prompt text, or a video), "start-frame" and "end-frame" (images the clip opens and closes on), "reference" (images that guide the look) and "audio-in" (speech for lip-sync models).',
     category: 'Process',
   },
   {
     type: AUDIO_TYPE,
     label: 'Audio',
-    description: 'Generate audio/music/speech using AI models (meta/musicgen, suno-ai/bark, etc.)',
+    description:
+      'Generate music or speech from text. A connected audio clip is used as a voice sample by models that accept one.',
     category: 'Process',
   },
   {
@@ -279,4 +315,26 @@ export const nodeDefinitions: NodeDefinition[] = [
       'Reusable text value that injects into connected node prompts. Set chipId (e.g. "STYLE") and content (e.g. "anime"). In connected prompts, use __STYLE__ placeholder which gets replaced with the chip content. Connect chip output to image/text node input.',
     category: 'Input',
   },
+  {
+    type: LIST_TYPE,
+    label: 'List',
+    description:
+      'Turns text into a list: typed in one item per line, or split from a connected text node (a shot list, for example). Every node after it runs once per item.',
+    category: 'Input',
+  },
+  {
+    type: ELEMENT_TYPE,
+    label: 'Element',
+    description:
+      'A named character, product or style: a description plus reference images. Connect it to image or video nodes to keep the subject consistent; write @Name in a prompt to place it.',
+    category: 'Input',
+  },
+  ...TOOL_TYPES.map(
+    (type): NodeDefinition => ({
+      type,
+      label: TOOL_DEFINITIONS[type].title,
+      description: `${TOOL_DEFINITIONS[type].description} Runs on this computer.`,
+      category: 'Tools',
+    })
+  ),
 ];

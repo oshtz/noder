@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useRef, useCallback, type ReactNode } from 'react';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 
 // =============================================================================
 // Types

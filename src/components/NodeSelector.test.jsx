@@ -15,7 +15,7 @@ const eventBus = vi.hoisted(() => {
   };
 });
 
-vi.mock('reactflow', () => ({
+vi.mock('@xyflow/react', () => ({
   useNodes: () => [],
 }));
 

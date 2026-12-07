@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { z } from 'zod';
 import { NODE_SCHEMAS, getNodeSchema, parseNodeData, type NodeType } from './nodeSchemas';
 
 describe('nodeSchemas', () => {
@@ -110,11 +111,39 @@ describe('nodeSchemas', () => {
   describe('video schema', () => {
     const videoSchema = NODE_SCHEMAS.video;
 
-    it('has single unified input handle that accepts any type', () => {
+    it('has a general input that accepts any type, listed first', () => {
       const targetHandles = videoSchema.handles.filter((h) => h.type === 'target');
-      expect(targetHandles.length).toBe(1);
       expect(targetHandles[0].id).toBe('in');
       expect(targetHandles[0].dataType).toBe('any'); // Accepts text, image, or video
+    });
+
+    it('has named ports for start frame, end frame, reference and audio', () => {
+      const ports = videoSchema.handles
+        .filter((h) => h.type === 'target')
+        .map((h) => [h.id, h.dataType, h.label]);
+
+      expect(ports).toEqual([
+        ['in', 'any', 'Prompt or input'],
+        ['start-frame', 'image', 'Start frame'],
+        ['end-frame', 'image', 'End frame'],
+        ['reference', 'image', 'Reference'],
+        ['audio-in', 'audio', 'Audio'],
+      ]);
+    });
+
+    it('never names a target port like a source port (connections between them are refused)', () => {
+      const sourceIds = new Set(
+        Object.values(NODE_SCHEMAS).flatMap((schema) =>
+          schema.handles.filter((h) => h.type === 'source').map((h) => h.id)
+        )
+      );
+      const clashes = Object.values(NODE_SCHEMAS).flatMap((schema) =>
+        schema.handles
+          .filter((h) => h.type === 'target' && sourceIds.has(h.id))
+          .map((h) => `${schema.type}.${h.id}`)
+      );
+
+      expect(clashes).toEqual([]);
     });
 
     it('has video output handle', () => {
@@ -274,6 +303,26 @@ describe('nodeSchemas', () => {
   });
 
   describe('zod validation', () => {
+    it('says a number field needs a number only when the value is not one', () => {
+      const schema = getNodeSchema('text');
+      const errorsFor = (temperature: unknown) => {
+        const result = schema.zod.safeParse({ temperature });
+        return result.success ? {} : z.flattenError(result.error).fieldErrors;
+      };
+
+      expect(errorsFor('warm')).toEqual({ temperature: ['Temperature must be a number'] });
+      // A number out of range gets the limit's own message.
+      const tooHigh = errorsFor(3) as Record<string, string[]>;
+      expect(tooHigh.temperature?.[0]).toMatch(/2/);
+      expect(tooHigh.temperature?.[0]).not.toMatch(/must be a number/);
+    });
+
+    it('keeps fields it does not know (settings from a model schema)', () => {
+      const result = getNodeSchema('image').zod.safeParse({ aspect_ratio: '16:9' });
+
+      expect(result.success && (result.data as Record<string, unknown>).aspect_ratio).toBe('16:9');
+    });
+
     it('coerces empty string to number default', () => {
       const schema = NODE_SCHEMAS.image;
       const result = schema.zod.safeParse({ width: '' });

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { event } from '@tauri-apps/api';
 import { readTextFile } from '@tauri-apps/plugin-fs';
 import { invoke } from '@tauri-apps/api/core';
-import { Node, Edge, ReactFlowInstance } from 'reactflow';
+import { Node, Edge, ReactFlowInstance } from '@xyflow/react';
 import { NODE_TYPE as MEDIA_NODE_TYPE } from '../nodes/core/MediaNode';
 import { nodeCreators } from '../nodes';
 import { isTauriRuntime } from '../utils/runtime';

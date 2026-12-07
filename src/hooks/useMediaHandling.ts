@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import type { DragEvent } from 'react';
-import type { ReactFlowInstance, Node } from 'reactflow';
+import type { ReactFlowInstance, Node } from '@xyflow/react';
 import { invoke } from '@tauri-apps/api/core';
 import { isImageFile } from '../utils/workflowHelpers';
 

@@ -9,7 +9,7 @@ import {
   getNodesBounds,
   LAYOUT_DIRECTION,
 } from './layoutEngine';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 
 // Mock dagre since it's a heavy dependency
 vi.mock('@dagrejs/dagre', () => {

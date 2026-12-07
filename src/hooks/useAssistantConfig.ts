@@ -4,7 +4,7 @@
  */
 
 import { useMemo, useCallback } from 'react';
-import type { Node, Edge, ReactFlowInstance } from 'reactflow';
+import type { Node, Edge, ReactFlowInstance } from '@xyflow/react';
 import { nodeDefinitions, nodeTypes as registeredNodeTypes, NodeDefinition } from '../nodes';
 import { getNodeSchema } from '../nodes/nodeSchemas';
 import { buildAssistantSystemPrompt } from '../utils/assistantPrompt';

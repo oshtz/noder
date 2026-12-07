@@ -45,9 +45,31 @@ to the providers you configure.
   use configured cloud and local model providers.
 - **Reusable prompt chips** - define named values such as `STYLE` or `CHARACTER` and
   inject them into connected prompts with placeholders like `__STYLE__`.
-- **Templates for real workflows** - start from character sheets, product photo sets,
-  thumbnail generation, editorial image series, storyboards, campaign assets, and
-  animation keyframes.
+- **Named inputs** - an image connected to a video node's Start frame, End frame or
+  Reference port goes to the matching input of whatever model the node uses.
+- **Lists** - a typed or generated list (a shot list, for example) makes every node
+  after it run once per item.
+- **Elements** - a named character, product or style with reference images, reused
+  across nodes and placed in prompts with `@Name`. The description always reaches the
+  prompt; the images are sent to models that take reference images.
+- **Local media tools** - extract a frame, join clips, add audio and trim, on your
+  own machine with ffmpeg.
+- **Pick a result** - when a node returns several results, click the one the next
+  nodes should use.
+- **Templates for real workflows** - built on current models (Nano Banana 2.1, Kling
+  4.0 Flash, Seedance 2.0 Fast, Pruna P-Video, Gemini 3.8 Flash TTS, Lyria 3.5):
+  - *Photo to Music Video* - one photo becomes a song (the music model sees the
+    picture) and a moving shot, put together.
+  - *Two-Voice Podcast* - a topic becomes a two-host conversation spoken by two
+    voices in one take, plus cover art.
+  - *Motion Transfer* - film yourself; a generated character performs your moves.
+  - *One Clip, Many Looks* - your clip restyled once per look in a list, joined into
+    a reel to compare.
+  - *Talking Head*, *Product Ad*, *Long Video by Extension*, *Brief to Animatic*
+    (draft clips for a few cents), *Consistent Character Short* and *Image Edit Chain*.
+  - Image sets (character sheets, product photos, thumbnails, storyboards).
+
+  Templates with inputs open a short form first.
 - **Output review tools** - generated media appears in node previews and in the output
   gallery/filmstrip for scanning, comparing, and opening assets.
 - **Assistant panel** - OpenRouter-backed assistant with model search, recent models,
@@ -115,6 +137,11 @@ cat SHA256SUMS-macos.txt
 
 Useful first workflows:
 
+- **Image Edit Chain** - your photo, two edits in a row, then an upscale.
+- **Talking Head** - topic to script to speech to a lip-synced presenter.
+- **Brief to Animatic** - a brief becomes a shot list; each shot gets a frame and a
+  clip; the clips are joined and scored.
+- **Long Video by Extension** - each clip starts on the last frame of the one before.
 - **AI Prompt Generator** - text node expands an idea into an image prompt.
 - **Character Concept Sheet** - chip node feeds a consistent character description to
   multiple image nodes and upscalers.
@@ -132,14 +159,37 @@ Settings.
 
 | Provider | Used For | Configuration |
 | --- | --- | --- |
-| OpenRouter | Assistant panel and default text model routing | OpenRouter API key |
-| OpenAI | Text models through the desktop backend | OpenAI API key |
-| Anthropic | Claude text models through the desktop backend | Anthropic API key |
-| Google Gemini | Gemini text models | Gemini API key |
-| Ollama | Local text models | Ollama base URL, default `http://localhost:11434` |
-| LM Studio | Local OpenAI-compatible text models | LM Studio base URL, default `http://localhost:1234` |
-| Replicate | Image, video, audio, upscaling, media uploads | Replicate API key |
-| fal.ai | Image, video, audio model discovery/execution paths | fal API key |
+| OpenRouter | Assistant panel; text nodes (streamed); image nodes with image-output models | OpenRouter API key |
+| OpenAI | Text nodes | OpenAI API key |
+| Anthropic | Text nodes (Claude models) | Anthropic API key |
+| Google Gemini | Text nodes | Gemini API key |
+| Ollama | Text nodes with local models | Ollama base URL, default `http://localhost:11434` |
+| LM Studio | Text nodes with local OpenAI-compatible models | LM Studio base URL, default `http://localhost:1234` |
+| Replicate | Text, image, video, audio and upscaling nodes; media uploads | Replicate API key |
+| fal.ai | Image, video, audio and upscaling nodes | fal API key |
+
+A node runs on the provider its model was picked from. For a model id typed by
+hand, the provider is worked out from the id (`fal-ai/...` runs on fal.ai,
+`ollama/...` and `lmstudio/...` on the local servers, chat-vendor ids such as
+`openai/...` on OpenRouter when its key is set and otherwise on that vendor's own
+API) and falls back to Replicate.
+
+Image, video and audio nodes read each model's own parameters from Replicate and
+from fal.ai's public model schemas, and show them in the node's settings. The same
+schema decides which field a connected start frame, end frame, reference image or
+audio clip goes to; a model that has no such input fails with a message saying so.
+Numeric settings are fitted to what the model accepts (a 5-second duration becomes 6
+on a model that offers 6, 8 or 10). When a schema cannot be read, the common field
+names are sent instead.
+
+A run only calls a provider for nodes whose model, settings or inputs changed since
+their last run; unchanged nodes reuse their output. Running a single node, or
+retrying a failed one, always runs it again, and Shift+click on Run runs every node
+again. Stop cancels requests in flight.
+
+A node with a list connected runs once per item, three at a time, and keeps each
+item's result: changing one item only generates that item again, and items that
+finished before a failure are not paid for twice.
 
 Default models are stored in Settings and can be changed per node. Current defaults
 include OpenRouter `openai/gpt-4o-mini` for text, Replicate `black-forest-labs/flux-2-klein-4b`
@@ -153,15 +203,24 @@ for image, `lightricks/ltx-2-fast` for video, `google/lyria-2` for audio, and
 | Node | Purpose |
 | --- | --- |
 | Text (LLM) | Generate text from prompts and optional system prompts. |
-| Image | Generate images from text or connected text/chip inputs. |
-| Video | Generate video from prompts and optional image/video inputs. |
-| Audio | Generate music, speech, or sound from prompts. |
+| Image | Generate or edit images. Ports: prompt or image to edit, reference images. |
+| Video | Generate video. Ports: prompt or input, start frame, end frame, reference, audio. |
+| Audio | Generate music, speech, or sound from prompts; a connected clip is a voice sample for models that take one. |
 | Upscaler | Enhance or upscale generated or connected images. |
 | Media | Import local image, video, or audio assets into the workflow. |
 | Chip | Reusable text value for prompt placeholders such as `__CHARACTER__`. |
+| List | One item per line, or split from connected text. Nodes after it run once per item. |
+| Element | A named character, product or style: description plus reference images. |
+| Extract Frame | First, last or timed frame of a clip, as an image. |
+| Join Clips | Join clips (or a list of clips) into one video, top to bottom. |
+| Add Audio | Put a voiceover or music track on a video (replace or mix). |
+| Trim Clip | Keep part of a clip. |
 | Display Text | Show text output on the canvas. |
 | Markdown | Render markdown content on the canvas. |
 | Group | Organize selected nodes visually. |
+
+Extract Frame, Join Clips, Add Audio and Trim Clip need [ffmpeg](https://ffmpeg.org/)
+installed on the computer; they call no provider.
 
 ---
 
@@ -189,8 +248,6 @@ On macOS, use `Cmd` instead of `Ctrl`.
 - **API keys:** operating system credential store when running in the desktop app.
 - **Generated/downloaded media:** defaults to `Downloads/noder`.
 - **Uploads:** defaults to `Downloads/noder/uploads`.
-- **WhatsApp service data:** app data directory, under `whatsapp/`, when that backend
-  integration is active.
 
 The web-only Vite shell uses browser/runtime fallbacks for development. Tauri-only
 features such as credential storage, local file commands, updater checks, and backend
@@ -206,6 +263,8 @@ provider calls require the desktop runtime.
 - npm.
 - Rust stable through [rustup](https://rustup.rs/).
 - Platform build dependencies required by Tauri.
+- [ffmpeg](https://ffmpeg.org/) on the PATH for the media tool nodes (optional; its
+  location can also be set in Settings).
 
 ### Commands
 
@@ -245,6 +304,7 @@ noder/
 |-- src/                    # React frontend
 |   |-- api/                # Frontend API clients and provider helpers
 |   |-- components/         # UI components
+|   |-- engine/             # Node execution: request preparation, providers, output reuse
 |   |-- hooks/              # Workflow, UI, assistant, and persistence hooks
 |   |-- nodes/              # Node registry and node components
 |   |-- stores/             # Zustand stores
@@ -279,7 +339,7 @@ alignment, artifact verification tests, frontend build, npm audit, and Rust `car
 Published release assets can be verified with:
 
 ```bash
-npm run verify:release-artifacts -- v0.1.6
+npm run verify:release-artifacts -- v0.2.0
 ```
 
 For the step-by-step release checklist, see [docs/release-checklist.md](docs/release-checklist.md).

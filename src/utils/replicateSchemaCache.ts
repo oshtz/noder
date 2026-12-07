@@ -10,6 +10,14 @@
 import { invoke } from '@tauri-apps/api/core';
 
 import { logger } from './logger';
+import {
+  TooManyImagesError,
+  UnsupportedRoleError,
+  hasRoleInputs,
+  pickRoleField,
+  type InputRole,
+  type RoleInputs,
+} from '../engine/roles';
 // OpenAPI Schema Types
 interface OpenAPIProperty {
   type?: string;
@@ -186,10 +194,14 @@ export async function fetchModelSchema(modelId: string): Promise<NormalizedSchem
 /**
  * Normalize Replicate OpenAPI schema to our internal format
  */
-function normalizeSchema(openapiSchema: OpenAPISpec, modelId: string): NormalizedSchema {
-  const inputSchema = openapiSchema?.components?.schemas?.Input;
-  const outputSchema = openapiSchema?.components?.schemas?.Output;
+export function normalizeSchema(
+  openapiSchema: OpenAPISpec,
+  modelId: string,
+  names: { input?: string; output?: string } = {}
+): NormalizedSchema {
   const allSchemas = openapiSchema?.components?.schemas || {};
+  const inputSchema = allSchemas[names.input || 'Input'];
+  const outputSchema = allSchemas[names.output || 'Output'];
 
   if (!inputSchema) {
     logger.warn(`[SchemaCache] No input schema found for ${modelId}`);
@@ -207,7 +219,12 @@ function normalizeSchema(openapiSchema: OpenAPISpec, modelId: string): Normalize
   };
 
   // Helper to resolve allOf with $ref
-  const resolveAllOf = (prop: OpenAPIProperty): OpenAPIProperty => {
+  const resolveAllOf = (rawProp: OpenAPIProperty): OpenAPIProperty => {
+    // A property can also point straight at a shared schema.
+    const direct = rawProp.$ref ? resolveRef(rawProp.$ref) : null;
+    const prop: OpenAPIProperty = direct
+      ? { ...(direct as OpenAPIProperty), ...rawProp, $ref: undefined }
+      : rawProp;
     if (!prop.allOf || !Array.isArray(prop.allOf)) return prop;
 
     let resolved: OpenAPIProperty = { ...prop };
@@ -288,6 +305,50 @@ function normalizeSchema(openapiSchema: OpenAPISpec, modelId: string): Normalize
  * @param schema - Normalized schema
  * @returns Mapping of data types to input field names
  */
+const hasUriFormat = (fieldDef: OpenAPIProperty | NormalizedInput | undefined): boolean => {
+  const format = fieldDef?.format;
+  return format === 'uri' || format === 'data-uri' || format === 'binary' || format === 'base64';
+};
+
+/** fal.ai types its file inputs as plain strings named `..._url` / `..._urls`. */
+const isUrlFieldName = (lowerName: string): boolean => /(^|_)urls?$/.test(lowerName);
+
+const resolveVariant = (
+  fieldDef: NormalizedInput | OpenAPIProperty | undefined
+): OpenAPIProperty | NormalizedInput | undefined => {
+  if (!fieldDef) return fieldDef;
+  if (fieldDef.type) return fieldDef;
+  const variants = fieldDef.anyOf || fieldDef.oneOf || fieldDef.allOf;
+  if (!Array.isArray(variants)) return fieldDef;
+  const resolved = variants.find((variant) => 'type' in variant && variant?.type);
+  return resolved ? { ...fieldDef, ...(resolved as OpenAPIProperty) } : fieldDef;
+};
+
+export interface FileField {
+  field: string;
+  isArray: boolean;
+}
+
+/** Every input that takes a file (image, video, audio), whatever it is called. */
+export function getFileFields(schema: NormalizedSchema): FileField[] {
+  const fields: FileField[] = [];
+  Object.entries(schema.inputs).forEach(([fieldName, fieldDef]) => {
+    const resolved = resolveVariant(fieldDef);
+    const lowerName = fieldName.toLowerCase();
+    if (lowerName.includes('mask')) return;
+    const isArray = resolved?.type === 'array';
+    const items = isArray ? resolveVariant(resolved?.items as OpenAPIProperty) : undefined;
+    const mediaType = (def: OpenAPIProperty | NormalizedInput | undefined): boolean =>
+      typeof def?.contentMediaType === 'string';
+    const isFile = isArray
+      ? hasUriFormat(items) || mediaType(items) || isUrlFieldName(lowerName)
+      : resolved?.type === 'string' &&
+        (hasUriFormat(resolved) || mediaType(resolved) || isUrlFieldName(lowerName));
+    if (isFile) fields.push({ field: fieldName, isArray });
+  });
+  return fields;
+}
+
 export function getInputMapping(schema: NormalizedSchema): InputMapping {
   const mapping: InputMapping = {
     text: [],
@@ -308,10 +369,8 @@ export function getInputMapping(schema: NormalizedSchema): InputMapping {
     return resolved ? { ...fieldDef, ...(resolved as OpenAPIProperty) } : fieldDef;
   };
 
-  const isUriLike = (fieldDef: OpenAPIProperty | NormalizedInput | undefined): boolean => {
-    const format = fieldDef?.format;
-    return format === 'uri' || format === 'data-uri' || format === 'binary' || format === 'base64';
-  };
+  const isUriLike = (fieldDef: OpenAPIProperty | NormalizedInput | undefined): boolean =>
+    hasUriFormat(fieldDef);
 
   const isMediaType = (
     fieldDef: OpenAPIProperty | NormalizedInput | undefined,
@@ -337,7 +396,7 @@ export function getInputMapping(schema: NormalizedSchema): InputMapping {
     const isMaskField = isMaskFieldName(lowerName);
 
     // Text inputs
-    if (resolved?.type === 'string' && !resolved.format) {
+    if (resolved?.type === 'string' && !resolved.format && !isUrlFieldName(lowerName)) {
       // Common prompt field names
       if (
         fieldName.toLowerCase().includes('prompt') ||
@@ -371,7 +430,8 @@ export function getInputMapping(schema: NormalizedSchema): InputMapping {
       imageByMediaType ||
       (imageByName &&
         (isUriLike(resolved) ||
-          (resolved?.type === 'array' && isUriLike(resolvedItems as OpenAPIProperty)) ||
+          (resolved?.type === 'array' &&
+            (isUriLike(resolvedItems as OpenAPIProperty) || isUrlFieldName(lowerName))) ||
           resolved?.type === 'string'))
     ) {
       // Classify image field role:
@@ -389,24 +449,23 @@ export function getInputMapping(schema: NormalizedSchema): InputMapping {
       });
     }
 
-    // Video inputs
-    const videoByMediaType = isMediaType(resolved, 'video/');
-    if (
-      videoByMediaType ||
-      ((isUriLike(resolved) || isMediaType(resolved, 'video/')) && isVideoFieldName(lowerName))
-    ) {
+    // Video and audio inputs: one file, or a list of files
+    const takesFiles =
+      isUriLike(resolved) ||
+      isUrlFieldName(lowerName) ||
+      (resolved?.type === 'array' && isUriLike(resolvedItems as OpenAPIProperty));
+    const byMediaType = (prefix: string): boolean =>
+      isMediaType(resolved, prefix) ||
+      (resolved?.type === 'array' && isMediaType(resolvedItems as OpenAPIProperty, prefix));
+
+    if (byMediaType('video/') || (takesFiles && isVideoFieldName(lowerName))) {
       mapping.video.push({
         field: fieldName,
         isArray: resolved?.type === 'array',
       });
     }
 
-    // Audio inputs
-    const audioByMediaType = isMediaType(resolved, 'audio/');
-    if (
-      audioByMediaType ||
-      ((isUriLike(resolved) || isMediaType(resolved, 'audio/')) && isAudioFieldName(lowerName))
-    ) {
+    if (byMediaType('audio/') || (takesFiles && isAudioFieldName(lowerName))) {
       mapping.audio.push({
         field: fieldName,
         isArray: resolved?.type === 'array',
@@ -453,47 +512,137 @@ export function getOutputType(schema: NormalizedSchema): OutputType {
   return 'unknown';
 }
 
+/** Node data that describes the node itself, never a model input. */
+const NODE_ONLY_KEYS = new Set([
+  'model',
+  'provider',
+  'title',
+  'customTitle',
+  'metadata',
+  'handles',
+  'output',
+  'outputs',
+  'outputKey',
+  'outputIsList',
+  'outputItemKeys',
+  'selectedOutputIndex',
+  'runProgress',
+  'resolvedItems',
+  'uploads',
+  'lastRunAt',
+  'executionOrder',
+  'status',
+  'error',
+]);
+
+/** Node settings stored under a different name than models use. */
+const FIELD_ALIASES: Record<string, string> = {
+  num_outputs: 'numOutputs',
+  num_images: 'numOutputs',
+  max_images: 'numOutputs',
+};
+
 /**
- * Build input object for Replicate API from connected node data
+ * Fit a node setting to the type the model declares. fal.ai, for one, wants
+ * durations as strings ("5" or "5s") where the node stores a number.
+ */
+function coerceToField(rawValue: unknown, fieldDef: NormalizedInput): unknown {
+  const resolved = resolveVariant(fieldDef) || fieldDef;
+  const wantsNumber = resolved.type === 'integer' || resolved.type === 'number';
+
+  // A number typed into a text box is still a number.
+  let value = rawValue;
+  if (typeof value === 'string' && value.trim() !== '' && wantsNumber) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) value = parsed;
+  }
+
+  if (typeof value === 'number') {
+    const options = Array.isArray(resolved.enum) ? resolved.enum.map(String) : null;
+    if (options && options.length > 0) {
+      const match = [String(value), `${value}s`].find((candidate) => options.includes(candidate));
+      if (match !== undefined) return wantsNumber ? value : match;
+
+      // The node's generic setting (say 5 seconds) is not one of the model's
+      // choices (say 6, 8, 10): use the closest one instead of failing the run.
+      const numeric = options
+        .map((option) => ({ option, amount: Number.parseFloat(option) }))
+        .filter((entry) => Number.isFinite(entry.amount));
+      if (numeric.length > 0) {
+        const nearest = numeric.reduce((best, entry) =>
+          Math.abs(entry.amount - value) < Math.abs(best.amount - value) ? entry : best
+        );
+        return wantsNumber ? nearest.amount : nearest.option;
+      }
+      return value;
+    }
+    if (wantsNumber) {
+      let fitted = value;
+      if (typeof resolved.minimum === 'number') fitted = Math.max(fitted, resolved.minimum);
+      if (typeof resolved.maximum === 'number') fitted = Math.min(fitted, resolved.maximum);
+      return resolved.type === 'integer' ? Math.round(fitted) : fitted;
+    }
+    if (resolved.type === 'string') return String(value);
+  }
+  // A choice left over from another model (say a resolution this one does not
+  // offer) is dropped, so the model's own default applies.
+  if (
+    typeof value === 'string' &&
+    Array.isArray(resolved.enum) &&
+    resolved.enum.length > 0 &&
+    !resolved.enum.map(String).includes(value)
+  ) {
+    return undefined;
+  }
+  return value;
+}
+
+/**
+ * Build a model's input from connected node data, using the model's own
+ * input schema (Replicate or fal.ai) to decide which field gets what.
+ *
  * @param schema - Normalized schema
  * @param connectedInputs - Data from connected nodes { text: [], image: [], etc }
  * @param nodeData - Node's own data/settings
- * @returns Input object ready for Replicate API
+ * @param roles - Images connected for a specific purpose (start frame, ...)
+ * @returns Input object ready for the provider
  */
 export function buildReplicateInput(
   schema: NormalizedSchema,
   connectedInputs: ConnectedInputs,
-  nodeData: Record<string, unknown>
+  nodeData: Record<string, unknown>,
+  roles?: RoleInputs
 ): Record<string, unknown> {
   const input: Record<string, unknown> = {};
   const mapping = getInputMapping(schema);
-  const connectedImages = Array.isArray(connectedInputs.image) ? connectedInputs.image : [];
+  let connectedImages = Array.isArray(connectedInputs.image) ? connectedInputs.image : [];
   const toCamelCase = (value: string): string =>
     value.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
   const getNodeDataValue = (fieldName: string): unknown => {
-    if (nodeData[fieldName] !== undefined && nodeData[fieldName] !== null) {
-      return nodeData[fieldName];
-    }
-    const camel = toCamelCase(fieldName);
-    if (camel !== fieldName && nodeData[camel] !== undefined && nodeData[camel] !== null) {
-      return nodeData[camel];
+    const candidates = [fieldName, toCamelCase(fieldName), FIELD_ALIASES[fieldName]];
+    for (const key of candidates) {
+      if (!key || NODE_ONLY_KEYS.has(key)) continue;
+      const value = nodeData[key];
+      // A setting left blank is not set: the model's default applies.
+      if (value === undefined || value === null) continue;
+      if (typeof value === 'string' && value.trim() === '') continue;
+      return value;
     }
     return undefined;
   };
 
-  // Map text inputs
-  if (connectedInputs.text && connectedInputs.text.length > 0 && mapping.text.length > 0) {
-    // Use first text input for first prompt field
-    const primaryPromptField = mapping.text[0];
-    input[primaryPromptField] = connectedInputs.text[0];
-  }
+  // The model's main prompt field, whatever order the schema lists its fields in.
+  const promptField =
+    mapping.text.find((field) => field === 'prompt') ||
+    mapping.text.find((field) => field.includes('prompt') && !field.includes('negative')) ||
+    mapping.text.find((field) => field === 'text') ||
+    mapping.text[0];
 
-  if (nodeData?.prompt && mapping.text.length > 0) {
-    const promptField =
-      mapping.text.find((field) => field === 'prompt') ||
-      mapping.text.find((field) => field.includes('prompt') && !field.includes('negative')) ||
-      mapping.text[0];
-    if (input[promptField] === undefined) {
+  // Connected text is the prompt; the node's own prompt is used when nothing is connected.
+  if (promptField) {
+    if (connectedInputs.text && connectedInputs.text.length > 0) {
+      input[promptField] = connectedInputs.text[0];
+    } else if (nodeData?.prompt) {
       input[promptField] = nodeData.prompt;
     }
   }
@@ -504,32 +653,94 @@ export function buildReplicateInput(
     (f) => f.role === 'style_reference' || f.role === 'img2img'
   );
 
-  usableImageFields.forEach(({ field, isArray }) => {
-    if (connectedImages.length > 0) {
-      if (isArray) {
-        input[field] = connectedImages;
-      } else {
-        input[field] = connectedImages[0];
+  // Images connected for a purpose go to the field that serves that purpose.
+  const roleFields = new Set<string>();
+
+  /** The model's main image input: where images without a role go. */
+  const pickGeneralTarget = (count: number): ImageFieldMapping | undefined => {
+    const candidates = usableImageFields.filter((entry) => !roleFields.has(entry.field));
+    const general = candidates.filter((entry) => entry.role === 'img2img');
+    const pool = general.length > 0 ? general : candidates;
+    return (count > 1 ? pool.find((entry) => entry.isArray) : undefined) || pool[0];
+  };
+
+  // Element images that share the main image input, as far as it has room.
+  let spareImages: string[] = [];
+  const optionalReferences = roles?.optionalReferences || [];
+
+  if (roles && (hasRoleInputs(roles) || optionalReferences.length > 0)) {
+    // Roles are for images: audio and video inputs are never candidates.
+    const otherMedia = new Set(
+      [...mapping.video, ...mapping.audio]
+        .map((entry) => entry.field)
+        .filter((field) => !mapping.image.some((entry) => entry.field === field))
+    );
+    const files = getFileFields(schema).filter((entry) => !otherMedia.has(entry.field));
+    const isArrayField = (field: string): boolean =>
+      files.some((entry) => entry.field === field && entry.isArray);
+    const fileNames = files.map((entry) => entry.field);
+    const assign = (role: InputRole, values: string[]): void => {
+      const field = pickRoleField(fileNames, role, roleFields);
+      if (!field) throw new UnsupportedRoleError(role);
+      roleFields.add(field);
+      input[field] = isArrayField(field) ? values : values[0];
+    };
+
+    if (roles.startFrame) assign('startFrame', [roles.startFrame]);
+    if (roles.endFrame) assign('endFrame', [roles.endFrame]);
+
+    if (roles.references.length > 0 || optionalReferences.length > 0) {
+      const referenceField = pickRoleField(fileNames, 'reference', roleFields);
+      const generalTarget = pickGeneralTarget(connectedImages.length);
+      // One input for everything: the image to edit and its references travel together.
+      const sharedWithEdits =
+        !!referenceField && connectedImages.length > 0 && generalTarget?.field === referenceField;
+
+      if (referenceField && !sharedWithEdits) {
+        roleFields.add(referenceField);
+        if (isArrayField(referenceField)) {
+          input[referenceField] = [...roles.references, ...optionalReferences];
+        } else {
+          if (roles.references.length > 1) throw new TooManyImagesError(roles.references.length);
+          input[referenceField] = roles.references[0] ?? optionalReferences[0];
+        }
+      } else if (sharedWithEdits || (!roles.ownReferenceField && generalTarget)) {
+        connectedImages = [...connectedImages, ...roles.references];
+        spareImages = optionalReferences;
+      } else if (roles.references.length > 0) {
+        throw new UnsupportedRoleError('reference');
       }
     }
-  });
+  }
+
+  // Images without a role go to the model's main image input: one field, not
+  // every field that happens to take an image.
+  if (connectedImages.length > 0 || spareImages.length > 0) {
+    const target = pickGeneralTarget(connectedImages.length + spareImages.length);
+    if (target?.isArray) {
+      input[target.field] = [...connectedImages, ...spareImages];
+    } else if (target) {
+      if (connectedImages.length > 1) throw new TooManyImagesError(connectedImages.length);
+      input[target.field] = connectedImages[0] ?? spareImages[0];
+    }
+  }
 
   // Note: mask and primary (inpainting) image fields are intentionally not mapped
   // Inpainting functionality is not yet implemented
 
-  // Map video inputs
-  mapping.video.forEach(({ field, isArray }) => {
-    if (connectedInputs.video && connectedInputs.video.length > 0) {
-      input[field] = isArray ? connectedInputs.video : connectedInputs.video[0];
-    }
-  });
-
-  // Map audio inputs
-  mapping.audio.forEach(({ field, isArray }) => {
-    if (connectedInputs.audio && connectedInputs.audio.length > 0) {
-      input[field] = isArray ? connectedInputs.audio : connectedInputs.audio[0];
-    }
-  });
+  // A connected video or audio clip goes to the model's main input of that
+  // kind, not to every field that takes one: a model with "base_video" and
+  // "reference_videos" edits the clip; it does not also copy its motion.
+  const placeMedia = (fields: MediaFieldMapping[], values: string[] | undefined): void => {
+    if (!values || values.length === 0) return;
+    const free = fields.filter((entry) => input[entry.field] === undefined);
+    const main = free.filter((entry) => !/reference|ref_/i.test(entry.field));
+    const pool = main.length > 0 ? main : free;
+    const target = (values.length > 1 ? pool.find((entry) => entry.isArray) : undefined) || pool[0];
+    if (target) input[target.field] = target.isArray ? values : values[0];
+  };
+  placeMedia(mapping.video, connectedInputs.video);
+  placeMedia(mapping.audio, connectedInputs.audio);
 
   // Add node's own settings (width, height, etc.)
   Object.entries(schema.inputs).forEach(([fieldName, fieldDef]) => {
@@ -538,11 +749,13 @@ export function buildReplicateInput(
 
     // Use node data if available
     const nodeValue = getNodeDataValue(fieldName);
-    if (nodeValue !== undefined) {
-      input[fieldName] = nodeValue;
+    const fitted = nodeValue !== undefined ? coerceToField(nodeValue, fieldDef) : undefined;
+    if (fitted !== undefined) {
+      input[fieldName] = fitted;
     }
-    // Use default value if available
-    else if (fieldDef.default !== undefined) {
+    // Use the model's default, but never send null: a nullable field such as
+    // "seed" is left out instead, and the model picks (Replicate rejects null).
+    else if (fieldDef.default !== undefined && fieldDef.default !== null) {
       input[fieldName] = fieldDef.default;
     }
   });

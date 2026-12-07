@@ -9,6 +9,7 @@ import {
   FaPlus,
 } from 'react-icons/fa';
 import { Output, isLocalPath } from './types';
+import { VideoFrame } from '../VideoFrame';
 
 interface GalleryThumbnailsProps {
   outputs: Output[];
@@ -68,7 +69,7 @@ export const GalleryThumbnails: React.FC<GalleryThumbnailsProps> = ({
             onDragEnd={onDragEnd}
             style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
           >
-            {output.type === 'image' ? (
+            {output.type === 'image' || output.type === 'video' ? (
               loadingImages[output.id || output.value] ||
               (isLocalPath(output.value) && !convertedSrcs[output.id || output.value]) ? (
                 <div
@@ -85,13 +86,16 @@ export const GalleryThumbnails: React.FC<GalleryThumbnailsProps> = ({
                 >
                   <div className="skeleton-shimmer"></div>
                 </div>
+              ) : output.type === 'video' ? (
+                <div className="thumbnail-video">
+                  <VideoFrame src={getDisplaySrc(output)} />
+                  <span className="thumbnail-play" aria-hidden="true">
+                    <FaPlay size={10} />
+                  </span>
+                </div>
               ) : (
                 <img src={getDisplaySrc(output)} alt={`Output ${index + 1}`} />
               )
-            ) : output.type === 'video' ? (
-              <div className="thumbnail-video">
-                <FaPlay size={20} />
-              </div>
             ) : output.type === 'audio' ? (
               <div className="thumbnail-audio">
                 <FaMusic size={20} />

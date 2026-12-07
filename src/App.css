@@ -719,14 +719,6 @@ h6,
   left: 0;
 }
 
-.react-flow__edges {
-  z-index: 1000;
-}
-
-.react-flow__edge {
-  z-index: 1000;
-}
-
 .react-flow__edge-path {
   stroke-dasharray: 5;
   animation: dashdraw 1s linear infinite;
@@ -1498,25 +1490,33 @@ h6,
   }
 }
 
+/* A running node glows on its own card: same corners, and nothing changes
+   size, so the node and its connections stay put. */
 @keyframes processing-pulse {
-  0% {
-    border-color: var(--primary-color);
-    border-width: 2px;
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--primary-color) 75%, transparent),
+      0 0 18px color-mix(in srgb, var(--primary-color) 22%, transparent),
+      0 12px 26px rgba(0, 0, 0, 0.2);
   }
   50% {
-    border-color: transparent;
-    border-width: 1px;
-  }
-  100% {
-    border-color: var(--primary-color);
-    border-width: 2px;
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--primary-color) 25%, transparent),
+      0 0 6px color-mix(in srgb, var(--primary-color) 8%, transparent),
+      0 12px 26px rgba(0, 0, 0, 0.2);
   }
 }
 
-.react-flow__node.processing {
-  animation: processing-pulse 1s ease-in-out infinite;
-  border-style: solid;
-  border-radius: 16px;
+.react-flow__node.processing .resizable-node {
+  animation: processing-pulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__node.processing .resizable-node,
+  .node-noise-overlay {
+    animation: none;
+  }
 }
 
 .play-button {
@@ -1990,6 +1990,12 @@ h6,
   align-items: center;
   width: 30px;
   height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
   user-select: none;
   -webkit-user-select: none;
   cursor: pointer;
@@ -1998,13 +2004,23 @@ h6,
   app-region: no-drag;
   pointer-events: auto;
 }
-.titlebar-button:hover {
+.titlebar-button:hover,
+.titlebar-button:focus-visible {
   background: var(--node-border); /* Use theme variable */
+  opacity: 1;
 }
-.titlebar-button img {
-  width: 16px;
-  height: 16px;
-  filter: brightness(0) invert(1); /* Makes icons white for dark themes */
+.titlebar-button-close:hover,
+.titlebar-button-close:focus-visible {
+  background: #c42b1c;
+  color: #ffffff;
+}
+.titlebar-button svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
 }
 
 .app-container {
@@ -2057,14 +2073,20 @@ h6,
   opacity: 0.72;
 }
 
+/* Running and Failed always show. Output ready only on hover or selection,
+   and takes no room while hidden, so the model badge stays on the right. */
 .node-status-row {
-  opacity: 0;
-  transition: opacity 0.16s ease;
+  display: inline-flex;
+  gap: 4px;
 }
 
-.base-node-container:hover .node-status-row,
-.react-flow__node.selected .node-status-row {
-  opacity: 1;
+.node-status-badge.output {
+  display: none;
+}
+
+.base-node-container:hover .node-status-badge.output,
+.react-flow__node.selected .node-status-badge.output {
+  display: inline-flex;
 }
 
 .node-port-handle {
@@ -2083,11 +2105,6 @@ h6,
   border-radius: 999px;
   background: currentColor;
   transform: translate(-50%, -50%);
-}
-
-/* For light themes, use black icons */
-.light-theme .titlebar-button img {
-  filter: brightness(0); /* Makes icons black for light themes */
 }
 
 /* Add a specific style for the titlebar in light theme */

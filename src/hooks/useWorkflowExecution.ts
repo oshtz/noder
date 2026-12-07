@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
-import { Node, Edge } from 'reactflow';
+import { Node, Edge } from '@xyflow/react';
 
 // ============================================================================
 // Types

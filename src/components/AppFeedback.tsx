@@ -10,7 +10,7 @@ const notificationIcon = (type: AppNotification['type']): React.ReactNode => {
   return <FaInfoCircle />;
 };
 
-export default function AppFeedback(): JSX.Element {
+export default function AppFeedback(): React.JSX.Element {
   const notifications = useUIStore((state) => state.notifications);
   const dismissNotification = useUIStore((state) => state.dismissNotification);
   const activeDialog = useUIStore((state) => state.activeDialog);

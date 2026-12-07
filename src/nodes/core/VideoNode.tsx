@@ -1,45 +1,36 @@
 /**
- * VideoNode - A node for generating videos using Replicate models.
+ * VideoNode - Generates videos.
  * Supports text-to-video and image-to-video generation.
  */
 
-import React, { useState, useEffect, useCallback, useMemo, MouseEvent } from 'react';
-import { useEdges } from 'reactflow';
+import React, { useState, useCallback, MouseEvent } from 'react';
 import BaseNode from '../../components/BaseNode';
 import { SchemaForm } from '../../components/SchemaForm';
 import { NodeSettingsPopover } from '../../components/NodeSettingsPopover';
-import { ReplicateModelPicker } from '../../components/ReplicateModelPicker';
 import VideoNodePreview from '../../components/VideoNodePreview';
+import { OutputStrip } from '../../components/OutputStrip';
+import { useOutputItems } from '../../hooks/useOutputItems';
+import { useMediaSrc } from '../../hooks/useLocalMediaSrc';
 import NodeSettingsClipboard from '../../components/NodeSettingsClipboard';
-import { HANDLE_TYPES } from '../../constants/handleTypes';
-import { getNodeSchema, parseNodeData, NodeSchemaDefinition } from '../nodeSchemas';
-import { on } from '../../utils/eventBus';
-import { useVideoGeneration } from '../../hooks/useGeneration';
+import { getNodeSchema, NodeSchemaDefinition } from '../nodeSchemas';
+import { useNodeForm } from '../../hooks/useNodeForm';
+import { useNodeRun } from '../../hooks/useNodeRun';
+import { useChipPreview } from '../../hooks/useConnectedChips';
+import { modelBadge } from '../../utils/nodeData';
+import { useImageNodeSchema } from '../../hooks/useImageNodeSchema';
+import {
+  ChipPreviewToggle,
+  ModelPickerOverlay,
+  ModelSchemaStatus,
+  NodeErrorBanner,
+  getSchemaProvider,
+} from './nodeShared';
 import type {
   VideoNodeProps,
   CreateVideoNodeParams,
   VideoNodeData,
   VideoFormState,
 } from '../../types/videoNode';
-
-// =============================================================================
-// Types for Events
-// =============================================================================
-
-interface ContentPayload {
-  type: string;
-  value?: string;
-  chipId?: string;
-  isChip?: boolean;
-}
-
-interface NodeContentChangedEvent {
-  detail: {
-    targetId?: string;
-    targetHandle?: string;
-    content?: ContentPayload;
-  };
-}
 
 // =============================================================================
 // Constants
@@ -58,6 +49,7 @@ export const createNode = ({
   handleRemoveNode,
   position,
   defaultModel,
+  defaultProvider,
 }: CreateVideoNodeParams): {
   id: string;
   type: string;
@@ -75,6 +67,7 @@ export const createNode = ({
     handles,
     ...definition.defaults,
     ...(defaultModel ? { model: defaultModel } : {}),
+    ...(defaultModel && defaultProvider ? { provider: defaultProvider } : {}),
     output: null,
     status: 'idle',
   } as VideoNodeData,
@@ -85,159 +78,38 @@ export const createNode = ({
 // =============================================================================
 
 const VideoNode: React.FC<VideoNodeProps> = ({ id, data, selected = false }) => {
-  const _edges = useEdges();
-
-  // Form state
-  const [formState, setFormState] = useState<VideoFormState>(
-    () => parseNodeData(definition, data) as VideoFormState
+  const { formState, settings, setField, applyForm } = useNodeForm<VideoFormState>(
+    id,
+    definition,
+    data
   );
+  const { isProcessing, error, handleGenerate } = useNodeRun(id, data);
+  const { hasChipsConnected, promptWithChips } = useChipPreview(id, formState.prompt);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
-  const [chipValues, setChipValues] = useState<Record<string, string>>({});
   const [showChipPreview, setShowChipPreview] = useState(true);
+  // An output that failed to load is hidden, not deleted: the file may be back later.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
-  // Generation hook
-  const {
-    status,
-    error,
-    output: videoUrl,
-    setOutput: setVideoUrl,
-    handleGenerate,
-  } = useVideoGeneration({
-    nodeId: id,
-    data,
-    formState,
-  });
-
-  // Sync videoUrl with data.output
-  useEffect(() => {
-    if (data.output && data.output !== videoUrl) {
-      setVideoUrl(data.output);
-    }
-    if (!data.output && videoUrl) {
-      setVideoUrl(null);
-    }
-  }, [data.output, videoUrl, setVideoUrl]);
-
-  // Listen for input from connected nodes
-  // Single input handle accepts text, image, or video - we determine type from content
-  useEffect(() => {
-    const handleNodeContentChanged = (event: NodeContentChangedEvent): void => {
-      const { targetId, targetHandle, content } = event.detail;
-
-      if (targetId === id) {
-        if (content?.isChip && content?.chipId) {
-          // Chip values for template replacement
-          setChipValues((prev) => ({
-            ...prev,
-            [content.chipId as string]: content.value || '',
-          }));
-          data.chipValues = {
-            ...(data.chipValues || {}),
-            [content.chipId as string]: content.value || '',
-          };
-        } else if (
-          targetHandle === 'in' ||
-          targetHandle === 'prompt-in' ||
-          targetHandle === 'image-in' ||
-          targetHandle === 'video-in'
-        ) {
-          // Handle unified input - determine type from content
-          if (content?.type === HANDLE_TYPES.TEXT.type) {
-            // Text input -> set as prompt
-            setFormState((prev) => {
-              const next = { ...prev, prompt: content.value || '' };
-              data.prompt = next.prompt;
-              return next;
-            });
-          } else if (content?.type === HANDLE_TYPES.IMAGE.type) {
-            // Image input -> set as imageUrl for image-to-video
-            setFormState((prev) => {
-              const next = { ...prev, imageUrl: content.value || '' };
-              data.imageUrl = next.imageUrl;
-              return next;
-            });
-          } else if (content?.type === HANDLE_TYPES.VIDEO.type) {
-            // Video input -> set as videoUrl for video-to-video
-            setFormState((prev) => {
-              const next = { ...prev, videoUrl: content.value || '' };
-              data.videoUrl = next.videoUrl;
-              return next;
-            });
-          }
-        }
-      }
-    };
-
-    const off = on('nodeContentChanged', handleNodeContentChanged as (event: unknown) => void);
-    return () => off();
-  }, [id, data]);
-
-  // Close model picker on outside click
-  useEffect(() => {
-    if (!isModelPickerOpen) return;
-
-    const handleClickOutside = (event: globalThis.MouseEvent): void => {
-      const target = event.target as Element;
-      const modelPicker = target.closest('.replicate-model-picker');
-      const metadataBadge = target.closest('.node-metadata-badge');
-
-      if (!modelPicker && !metadataBadge) {
-        setIsModelPickerOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isModelPickerOpen]);
-
-  // Computed values
-  const hasChipsConnected = Object.keys(chipValues).length > 0;
-  const promptWithChips = useMemo(() => {
-    let result = formState.prompt || '';
-    Object.entries(chipValues).forEach(([chipId, value]) => {
-      const pattern = new RegExp(`__${chipId}__`, 'gi');
-      result = result.replace(pattern, value);
+  // The model's own parameters (aspect ratio, resolution, durations it offers...).
+  const schemaProvider = getSchemaProvider(formState.model, 'video', data.provider);
+  const { dynamicFields, schemaStatus, schemaError, activeDefinition, refreshSchema } =
+    useImageNodeSchema({
+      nodeId: id,
+      modelId: formState.model,
+      definition,
+      data: data as Record<string, unknown>,
+      enabled: schemaProvider !== null,
+      provider: schemaProvider || 'replicate',
     });
-    return result;
-  }, [formState.prompt, chipValues]);
 
-  // Handlers
-  const handlePromptChange = useCallback(
-    (value: string) => {
-      setFormState((prev) => {
-        const next = { ...prev, prompt: value };
-        data.prompt = value;
-        return next;
-      });
-    },
-    [data]
-  );
+  const results = useOutputItems(id, data);
+  // The saved copy outlives the provider's URL.
+  const output = useMediaSrc(results.activeSource, results.activeValue).src;
+  const videoUrl = output && output !== failedUrl ? output : null;
 
-  const handleFormChange = useCallback(
-    (next: VideoFormState) => {
-      setFormState(next);
-      Object.assign(data, next);
-      if (next.model) {
-        data.metadata = next.model.split('/').pop();
-      }
-    },
-    [data]
-  );
-
-  const handleModelSelect = useCallback(
-    (newModel: string) => {
-      const next = { ...formState, model: newModel };
-      setFormState(next);
-      data.model = newModel;
-      data.metadata = newModel.split('/').pop();
-      setIsModelPickerOpen(false);
-    },
-    [formState, data]
-  );
-
-  const handleVideoError = useCallback(() => {
-    setVideoUrl(null);
-  }, [setVideoUrl]);
+  const handlePromptChange = useCallback((value: string) => setField('prompt', value), [setField]);
+  const handleVideoError = useCallback(() => setFailedUrl(output), [output]);
+  const closeModelPicker = useCallback(() => setIsModelPickerOpen(false), []);
 
   return (
     <>
@@ -246,36 +118,23 @@ const VideoNode: React.FC<VideoNodeProps> = ({ id, data, selected = false }) => 
         data={{
           ...data,
           title: 'Video Generation',
-          metadata: data.metadata || (formState.model ? formState.model.split('/').pop() : null),
+          metadata: data.metadata || modelBadge(formState.model),
           onMetadataClick: () => setIsModelPickerOpen(true),
         }}
         handles={handles}
         selected={selected}
         error={error}
-        isLoading={status === 'processing'}
-        onSettingsClick={() => {}}
+        isLoading={isProcessing}
       >
-        {isModelPickerOpen && (
-          <div
-            style={{
-              position: 'absolute',
-              top: '40px',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              zIndex: 10000,
-              minWidth: '300px',
-            }}
-            className="nodrag"
-            onClick={(e: MouseEvent<HTMLDivElement>) => e.stopPropagation()}
-          >
-            <ReplicateModelPicker
-              value={formState.model}
-              onChange={handleModelSelect}
-              placeholder="Search for video models..."
-              collectionSlug={null}
-            />
-          </div>
-        )}
+        <ModelPickerOverlay
+          nodeId={id}
+          isOpen={isModelPickerOpen}
+          onClose={closeModelPicker}
+          value={formState.model}
+          modelType="video"
+          placeholder="Search for video models..."
+        />
+        <OutputStrip results={results} kind="video" />
 
         <div
           style={{
@@ -287,9 +146,6 @@ const VideoNode: React.FC<VideoNodeProps> = ({ id, data, selected = false }) => 
             overflow: 'hidden',
           }}
         >
-          {(status === 'processing' || data.isProcessing) && (
-            <div className="node-noise-overlay" aria-hidden="true" />
-          )}
           <VideoNodePreview
             nodeId={id}
             videoUrl={videoUrl}
@@ -297,87 +153,43 @@ const VideoNode: React.FC<VideoNodeProps> = ({ id, data, selected = false }) => 
             previewPrompt={promptWithChips}
             showChipPreview={showChipPreview}
             hasChipsConnected={hasChipsConnected}
-            isProcessing={status === 'processing'}
+            isProcessing={isProcessing}
             onPromptChange={handlePromptChange}
             onSubmit={handleGenerate}
             onVideoError={handleVideoError}
           />
         </div>
 
-        {error && (
-          <div
-            style={{
-              color: '#ef4444',
-              fontSize: '12px',
-              marginTop: '8px',
-              padding: '8px',
-              background: 'rgba(239, 68, 68, 0.1)',
-              borderRadius: '4px',
-            }}
-          >
-            {error}
-          </div>
-        )}
+        <NodeErrorBanner error={error} />
       </BaseNode>
 
-      <NodeSettingsPopover
-        isOpen={selected && !data.usePersistentInspector}
-        onClose={() => {}}
-        title="Video Generation Settings"
-        renderToPortal={true}
-      >
-        <NodeSettingsClipboard
-          nodeType={NODE_TYPE}
-          values={formState}
-          onApply={(next: VideoFormState) => {
-            setFormState(next);
-            Object.assign(data, next);
-            if (next.model) {
-              data.metadata = next.model.split('/').pop();
-            }
-          }}
-        />
+      <NodeSettingsPopover nodeId={id} isOpen={selected} title="Video Generation Settings">
+        <NodeSettingsClipboard nodeType={NODE_TYPE} values={settings} onApply={applyForm} />
         {hasChipsConnected && (
-          <div
-            className="chip-preview-toggle"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '8px 0',
-              borderBottom: '1px solid var(--border-color, #333)',
-              marginBottom: '8px',
-            }}
-          >
-            <span style={{ fontSize: '12px', color: 'var(--text-color)' }}>Show chip preview</span>
-            <button
-              onClick={() => setShowChipPreview(!showChipPreview)}
-              style={{
-                background: showChipPreview ? 'var(--primary-color, #6366f1)' : 'transparent',
-                border: '1px solid var(--primary-color, #6366f1)',
-                borderRadius: '4px',
-                padding: '4px 8px',
-                fontSize: '10px',
-                fontWeight: '600',
-                color: showChipPreview ? 'white' : 'var(--primary-color, #6366f1)',
-                cursor: 'pointer',
-              }}
-            >
-              {showChipPreview ? 'ON' : 'OFF'}
-            </button>
-          </div>
+          <ChipPreviewToggle
+            show={showChipPreview}
+            onToggle={() => setShowChipPreview(!showChipPreview)}
+          />
         )}
-        <SchemaForm definition={definition} values={formState} onChange={handleFormChange} />
+        {schemaProvider && (
+          <ModelSchemaStatus
+            status={schemaStatus}
+            error={schemaError}
+            fieldCount={dynamicFields.length}
+            onRefresh={refreshSchema}
+          />
+        )}
+        <SchemaForm definition={activeDefinition} values={formState} onChange={applyForm} />
         <button
           className="primary-button"
           onClick={(e: MouseEvent<HTMLButtonElement>) => {
             e.preventDefault();
             handleGenerate();
           }}
-          disabled={status === 'processing'}
+          disabled={isProcessing}
           style={{ marginTop: 12, width: '100%' }}
         >
-          {status === 'processing' ? 'Generating...' : 'Generate Video'}
+          {isProcessing ? 'Generating...' : 'Generate Video'}
         </button>
       </NodeSettingsPopover>
     </>

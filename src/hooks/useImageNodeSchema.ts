@@ -3,26 +3,42 @@
  * Handles schema loading, error states, and default value application.
  */
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
-import { fetchModelSchema, clearSchemaCache } from '../utils/replicateSchemaCache';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import {
+  fetchModelSchema,
+  clearSchemaCache,
+  type NormalizedSchema,
+} from '../utils/replicateSchemaCache';
+import { clearFalSchemaCache, fetchFalSchema } from '../utils/falSchema';
 import {
   buildDynamicFieldsFromSchema,
   mergeDefinitionFields,
   DynamicField,
   ModelSchema,
 } from '../utils/schemaFieldBuilder';
-import type { SchemaStatus, ImageFormState } from '../types/imageNode';
+import type { SchemaStatus } from '../types/imageNode';
+import { updateNodeData } from '../utils/nodeData';
 import type { NodeSchemaDefinition } from '../nodes/nodeSchemas';
 
 import { logger } from '../utils/logger';
 import { isTauriRuntime } from '../utils/runtime';
 interface UseImageNodeSchemaOptions {
+  nodeId: string;
   modelId: string;
   definition: NodeSchemaDefinition;
-  formState: ImageFormState;
-  setFormState: React.Dispatch<React.SetStateAction<ImageFormState>>;
   data: Record<string, unknown>;
+  /** False for providers that publish no per-model input schema. */
+  enabled?: boolean;
+  /** Where the schema is read from. Replicate and fal.ai publish one per model. */
+  provider?: 'replicate' | 'fal';
 }
+
+/** The model's input schema, or null when the provider has none for it. */
+const loadSchema = (
+  provider: 'replicate' | 'fal',
+  modelId: string
+): Promise<NormalizedSchema | null> =>
+  provider === 'fal' ? fetchFalSchema(modelId) : fetchModelSchema(modelId);
 
 interface UseImageNodeSchemaResult {
   dynamicFields: DynamicField[];
@@ -37,12 +53,17 @@ interface UseImageNodeSchemaResult {
  * Automatically fetches schema when model changes and builds dynamic form fields.
  */
 export function useImageNodeSchema({
+  nodeId,
   modelId,
   definition,
-  formState: _formState,
-  setFormState,
   data,
+  enabled = true,
+  provider = 'replicate',
 }: UseImageNodeSchemaOptions): UseImageNodeSchemaResult {
+  // Read the latest data when the schema arrives without refetching on every edit.
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
   const [dynamicFields, setDynamicFields] = useState<DynamicField[]>([]);
   const [schemaStatus, setSchemaStatus] = useState<SchemaStatus>('idle');
   const [schemaError, setSchemaError] = useState<string | null>(null);
@@ -52,7 +73,7 @@ export function useImageNodeSchema({
     let isCancelled = false;
     const trimmedModelId = modelId?.trim();
 
-    if (!trimmedModelId) {
+    if (!trimmedModelId || !enabled) {
       setDynamicFields([]);
       setSchemaStatus('idle');
       setSchemaError(null);
@@ -69,9 +90,14 @@ export function useImageNodeSchema({
     setSchemaStatus('loading');
     setSchemaError(null);
 
-    fetchModelSchema(trimmedModelId)
+    loadSchema(provider, trimmedModelId)
       .then((schema) => {
         if (isCancelled) return;
+        if (!schema) {
+          setDynamicFields([]);
+          setSchemaStatus('idle');
+          return;
+        }
         const modelSchema = schema as unknown as ModelSchema;
         const nextFields = buildDynamicFieldsFromSchema(modelSchema);
         setDynamicFields(nextFields);
@@ -86,23 +112,16 @@ export function useImageNodeSchema({
             }
           });
 
-          if (Object.keys(defaults).length) {
-            setFormState((prev) => {
-              const next = { ...prev };
-              Object.entries(defaults).forEach(([key, value]) => {
-                if (next[key] === undefined || next[key] === null || next[key] === '') {
-                  next[key] = value;
-                }
-              });
-              return next;
-            });
-
-            // Also update data object
-            Object.entries(defaults).forEach(([key, value]) => {
-              if (data[key] === undefined || data[key] === null || data[key] === '') {
-                data[key] = value;
-              }
-            });
+          // Fill in schema defaults for settings the node does not have yet.
+          const current = dataRef.current;
+          const missing: Record<string, unknown> = {};
+          Object.entries(defaults).forEach(([key, value]) => {
+            if (current[key] === undefined || current[key] === null || current[key] === '') {
+              missing[key] = value;
+            }
+          });
+          if (Object.keys(missing).length) {
+            updateNodeData(nodeId, missing);
           }
         }
       })
@@ -116,7 +135,7 @@ export function useImageNodeSchema({
     return () => {
       isCancelled = true;
     };
-  }, [modelId, data, setFormState]);
+  }, [nodeId, modelId, enabled, provider]);
 
   // Build merged definition with dynamic fields
   const activeDefinition = useMemo(() => {
@@ -136,12 +155,17 @@ export function useImageNodeSchema({
 
     logger.debug('[useImageNodeSchema] Clearing schema cache and refetching for:', trimmedModelId);
     clearSchemaCache();
+    clearFalSchemaCache();
     setSchemaStatus('loading');
     setDynamicFields([]);
 
-    fetchModelSchema(trimmedModelId)
+    loadSchema(provider, trimmedModelId)
       .then((schema) => {
         logger.debug('[useImageNodeSchema] Refetched schema:', schema);
+        if (!schema) {
+          setSchemaStatus('idle');
+          return;
+        }
         const nextFields = buildDynamicFieldsFromSchema(schema as unknown as ModelSchema);
         logger.debug('[useImageNodeSchema] Built dynamic fields:', nextFields);
         setDynamicFields(nextFields);
@@ -152,7 +176,7 @@ export function useImageNodeSchema({
         setSchemaStatus('error');
         setSchemaError(err?.message || 'Failed to load model schema.');
       });
-  }, [modelId]);
+  }, [modelId, provider]);
 
   return {
     dynamicFields,

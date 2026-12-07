@@ -5,7 +5,7 @@
  * ensuring type compatibility and valid data flow.
  */
 
-import type { Node, Edge, Connection } from 'reactflow';
+import type { Node, Edge, Connection } from '@xyflow/react';
 import { nodeTypes } from '../nodes';
 import { getHandleColor, areTypesCompatible } from '../constants/handleTypes';
 import { getGlobalNodesRef } from '../context/WorkflowContext';

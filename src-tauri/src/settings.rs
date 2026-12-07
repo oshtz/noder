@@ -1,7 +1,12 @@
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
+use tauri::{Manager, State};
+
+use crate::fs_utils::write_atomic;
+use crate::state::AppState;
 
 const KEYRING_SERVICE: &str = "com.oshtz.noder";
 
@@ -38,9 +43,14 @@ pub struct AppSettings {
     pub default_video_provider: Option<String>,
     pub default_audio_provider: Option<String>,
     pub default_upscaler_provider: Option<String>,
+    /// Optional path to the ffmpeg executable (or the folder containing it)
+    /// for the local media tools. Absent in settings files written before the
+    /// field existed.
+    #[serde(default, alias = "ffmpegPath")]
+    pub ffmpeg_path: Option<String>,
 }
 
-fn default_app_settings() -> AppSettings {
+pub fn default_app_settings() -> AppSettings {
     AppSettings {
         replicate_api_key: None,
         fal_api_key: None,
@@ -67,6 +77,7 @@ fn default_app_settings() -> AppSettings {
         default_video_provider: None,
         default_audio_provider: None,
         default_upscaler_provider: None,
+        ffmpeg_path: None,
     }
 }
 
@@ -160,59 +171,52 @@ fn load_api_keys(settings: &mut AppSettings) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn save_settings(
-    app_handle: tauri::AppHandle,
-    settings: AppSettings,
-) -> Result<(), String> {
+fn settings_file_path(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
     let app_data = app_handle
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to get app data directory: {}", e))?;
+    Ok(app_data.join("settings.json"))
+}
 
-    let settings_file = app_data.join("settings.json");
-    save_api_keys(&settings)?;
-
-    let mut persisted_settings = settings;
+/// Persists everything except the API keys, atomically.
+fn write_settings_file(settings_file: &Path, settings: &AppSettings) -> Result<(), String> {
+    let mut persisted_settings = settings.clone();
     strip_api_keys(&mut persisted_settings);
 
     let json = serde_json::to_string_pretty(&persisted_settings)
         .map_err(|e| format!("Failed to serialize settings: {}", e))?;
 
-    fs::write(settings_file, json).map_err(|e| format!("Failed to write settings file: {}", e))?;
-
-    Ok(())
+    write_atomic(settings_file, json.as_bytes())
+        .map_err(|e| format!("Failed to write settings file: {}", e))
 }
 
-#[tauri::command]
-pub async fn load_settings(app_handle: tauri::AppHandle) -> Result<AppSettings, String> {
-    let app_data = app_handle
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to get app data directory: {}", e))?;
-
-    let settings_file = app_data.join("settings.json");
-
+/// Reads the settings file, or `None` when it does not exist yet.
+fn read_settings_file(settings_file: &Path) -> Result<Option<AppSettings>, String> {
     if !settings_file.exists() {
-        let mut settings = default_app_settings();
-        load_api_keys(&mut settings)?;
-        return Ok(settings);
+        return Ok(None);
     }
 
-    let content = fs::read_to_string(&settings_file)
+    let content = fs::read_to_string(settings_file)
         .map_err(|e| format!("Failed to read settings file: {}", e))?;
 
-    let mut settings: AppSettings =
-        serde_json::from_str(&content).map_err(|e| format!("Failed to parse settings: {}", e))?;
+    serde_json::from_str(&content)
+        .map(Some)
+        .map_err(|e| format!("Failed to parse settings: {}", e))
+}
+
+/// Full (uncached) load: settings file plus the keyring entries. Migrates any
+/// plaintext keys still sitting in the file into the keyring. Blocking.
+fn load_settings_from_disk(settings_file: &Path) -> Result<AppSettings, String> {
+    let mut settings = match read_settings_file(settings_file)? {
+        Some(settings) => settings,
+        None => default_app_settings(),
+    };
 
     if has_plaintext_api_keys(&settings) {
         save_api_keys(&settings)?;
-        let mut persisted_settings = settings.clone();
-        strip_api_keys(&mut persisted_settings);
-        let json = serde_json::to_string_pretty(&persisted_settings)
-            .map_err(|e| format!("Failed to serialize migrated settings: {}", e))?;
-        fs::write(&settings_file, json)
-            .map_err(|e| format!("Failed to write migrated settings file: {}", e))?;
+        write_settings_file(settings_file, &settings)
+            .map_err(|e| format!("Failed to migrate settings file: {}", e))?;
     }
 
     load_api_keys(&mut settings)?;
@@ -220,9 +224,149 @@ pub async fn load_settings(app_handle: tauri::AppHandle) -> Result<AppSettings, 
     Ok(settings)
 }
 
+/// Reloads settings from disk and the keyring and refreshes the cache.
+async fn refresh_settings(
+    app_handle: &tauri::AppHandle,
+    state: &AppState,
+) -> Result<Arc<AppSettings>, String> {
+    let settings_file = settings_file_path(app_handle)?;
+    let generation = state.settings_generation();
+
+    let settings =
+        tauri::async_runtime::spawn_blocking(move || load_settings_from_disk(&settings_file))
+            .await
+            .map_err(|e| format!("Failed to load settings: {}", e))??;
+
+    Ok(state.store_settings(generation, settings))
+}
+
+/// Settings for provider commands: served from the in-memory cache, loading
+/// from disk and the keyring only when the cache is empty (first use, or after
+/// `save_settings` invalidated it).
+pub async fn get_settings_cached(
+    app_handle: &tauri::AppHandle,
+    state: &AppState,
+) -> Result<Arc<AppSettings>, String> {
+    if let Some(settings) = state.cached_settings() {
+        return Ok(settings);
+    }
+    refresh_settings(app_handle, state).await
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<(), String> {
+    let settings_file = settings_file_path(&app_handle)?;
+
+    // Invalidate before and after: before so nothing keeps serving the old
+    // keys while the write is in flight, after so a load that overlapped the
+    // write cannot leave a half-updated snapshot in the cache.
+    state.invalidate_settings();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        save_api_keys(&settings)?;
+        write_settings_file(&settings_file, &settings)
+    })
+    .await
+    .map_err(|e| format!("Failed to save settings: {}", e))
+    .and_then(|result| result);
+    state.invalidate_settings();
+
+    result
+}
+
+/// Always re-reads the file and keyring so the UI sees current values, and
+/// refreshes the cache used by provider commands as a side effect.
+#[tauri::command]
+pub async fn load_settings(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    let settings = refresh_settings(&app_handle, &state).await?;
+    Ok((*settings).clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fs_utils::test_support::TestDir;
+
+    #[test]
+    fn settings_file_round_trips_without_api_keys() {
+        let dir = TestDir::new("settings");
+        let settings_file = dir.path().join("settings.json");
+
+        assert!(read_settings_file(&settings_file).unwrap().is_none());
+
+        let mut settings = default_app_settings();
+        settings.openai_api_key = Some("sk-secret".to_string());
+        settings.fal_api_key = Some("fal-secret".to_string());
+        settings.ollama_base_url = Some("http://localhost:9999".to_string());
+        settings.default_text_model = Some("some-model".to_string());
+
+        write_settings_file(&settings_file, &settings).unwrap();
+
+        let raw = fs::read_to_string(&settings_file).unwrap();
+        assert!(!raw.contains("sk-secret"));
+        assert!(!raw.contains("fal-secret"));
+
+        let loaded = read_settings_file(&settings_file).unwrap().unwrap();
+        assert!(loaded.openai_api_key.is_none());
+        assert!(loaded.fal_api_key.is_none());
+        assert_eq!(
+            loaded.ollama_base_url.as_deref(),
+            Some("http://localhost:9999")
+        );
+        assert_eq!(loaded.default_text_model.as_deref(), Some("some-model"));
+
+        // The caller's copy keeps its keys; only the persisted copy is stripped.
+        assert_eq!(settings.openai_api_key.as_deref(), Some("sk-secret"));
+    }
+
+    #[test]
+    fn ffmpeg_path_is_optional_and_round_trips() {
+        let dir = TestDir::new("settings-ffmpeg");
+        let settings_file = dir.path().join("settings.json");
+
+        // A settings file written before the field existed still loads.
+        let mut legacy = serde_json::to_value(default_app_settings()).unwrap();
+        legacy.as_object_mut().unwrap().remove("ffmpeg_path");
+        fs::write(&settings_file, legacy.to_string()).unwrap();
+        let loaded = read_settings_file(&settings_file).unwrap().unwrap();
+        assert!(loaded.ffmpeg_path.is_none());
+
+        let mut settings = default_app_settings();
+        settings.ffmpeg_path = Some("/opt/homebrew/bin/ffmpeg".to_string());
+        write_settings_file(&settings_file, &settings).unwrap();
+        let raw = fs::read_to_string(&settings_file).unwrap();
+        assert!(raw.contains("\"ffmpeg_path\": \"/opt/homebrew/bin/ffmpeg\""));
+        let loaded = read_settings_file(&settings_file).unwrap().unwrap();
+        assert_eq!(
+            loaded.ffmpeg_path.as_deref(),
+            Some("/opt/homebrew/bin/ffmpeg")
+        );
+
+        // The camelCase spelling is accepted on input as well.
+        let mut camel = legacy.clone();
+        camel["ffmpegPath"] = serde_json::json!("C:\\ffmpeg\\bin\\ffmpeg.exe");
+        let parsed: AppSettings = serde_json::from_value(camel).unwrap();
+        assert_eq!(
+            parsed.ffmpeg_path.as_deref(),
+            Some("C:\\ffmpeg\\bin\\ffmpeg.exe")
+        );
+    }
+
+    #[test]
+    fn corrupt_settings_file_is_reported() {
+        let dir = TestDir::new("settings-corrupt");
+        let settings_file = dir.path().join("settings.json");
+        fs::write(&settings_file, "{ not json").unwrap();
+
+        let error = read_settings_file(&settings_file).unwrap_err();
+        assert!(error.starts_with("Failed to parse settings"));
+    }
 
     #[test]
     fn detects_non_empty_plaintext_api_keys() {

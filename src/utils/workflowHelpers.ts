@@ -3,7 +3,7 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 import { validateEdges } from './handleValidation';
 import { LEGACY_HANDLE_ALIASES } from '../constants/app';
 import type { WorkflowTemplate } from './workflowTemplates';
@@ -14,7 +14,7 @@ import { logger } from './logger';
 // Types
 // ============================================================================
 
-interface EdgeData {
+type EdgeData = {
   isProcessing?: boolean;
   edgeType?: string;
   showSourceGlow?: boolean;
@@ -23,7 +23,7 @@ interface EdgeData {
   sourceNodeHeight?: number;
   targetNodeWidth?: number;
   targetNodeHeight?: number;
-}
+};
 
 interface OutputPayload {
   type: string;
@@ -55,6 +55,7 @@ export const normalizeTemplates = (templates: unknown): WorkflowTemplate[] => {
       category: safeTemplate.category || 'beginner',
       nodes: Array.isArray(safeTemplate.nodes) ? safeTemplate.nodes : [],
       edges: Array.isArray(safeTemplate.edges) ? safeTemplate.edges : [],
+      ...(Array.isArray(safeTemplate.inputs) ? { inputs: safeTemplate.inputs } : {}),
     };
   });
 };

@@ -62,6 +62,12 @@ export const ASSISTANT_ALLOWED_NODE_TYPES = [
   'chip',
   'display-text',
   'markdown',
+  'list',
+  'element',
+  'extract-frame',
+  'join-clips',
+  'add-audio',
+  'trim-clip',
 ];
 
 // ============================================================================
@@ -75,6 +81,12 @@ export const TEMPLATE_STORAGE_KEY = 'noder-workflow-templates';
 // ============================================================================
 
 export const PREVIEW_NODE_TYPES = new Set(['text', 'image', 'upscaler', 'video', 'audio']);
+
+/** Local media tools (ffmpeg). */
+export const MEDIA_TOOL_NODE_TYPES = ['extract-frame', 'join-clips', 'add-audio', 'trim-clip'];
+
+/** Node types whose result is kept on the node (`output`, `outputs`, `outputKey`). */
+export const STORED_OUTPUT_NODE_TYPES = new Set([...PREVIEW_NODE_TYPES, ...MEDIA_TOOL_NODE_TYPES]);
 
 // ============================================================================
 // Light Theme List (for theme detection)

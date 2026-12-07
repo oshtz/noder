@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import CommandDock from './CommandDock';
@@ -36,6 +36,15 @@ describe('CommandDock', () => {
     await user.click(screen.getByRole('button', { name: /run workflow/i }));
     expect(onRun).toHaveBeenCalledTimes(1);
     expect(screen.getByText('100%')).toBeInTheDocument();
+  });
+
+  it('runs every node again on Shift+click', async () => {
+    const onRun = vi.fn();
+    render(<CommandDock {...baseProps} onRun={onRun} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /run workflow/i }), { shiftKey: true });
+
+    expect(onRun).toHaveBeenCalledWith({ forceAll: true });
   });
 
   it('shows stop and active progress during execution', async () => {

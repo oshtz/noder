@@ -5,9 +5,8 @@
  * supporting parallel execution and proper error handling.
  */
 
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 
-import { logger } from './logger';
 // =============================================================================
 // Types
 // =============================================================================
@@ -42,70 +41,6 @@ export type NodeInputs = Record<string, InputDataWithMeta | InputDataWithMeta[]>
 
 /** Node outputs stored by handle name */
 export type NodeOutputs = Record<string, Record<string, unknown>>;
-
-/** Execution context passed to nodes */
-export interface ExecutionContext {
-  apiKeys?: {
-    replicate?: string;
-    openrouter?: string;
-    openai?: string;
-    anthropic?: string;
-    gemini?: string;
-  };
-  [key: string]: unknown;
-}
-
-/** Progress callback data */
-export interface ProgressData {
-  completed: number;
-  total: number;
-  percentage: number;
-}
-
-/** Result of a single node execution */
-export interface NodeExecutionResult {
-  nodeId: string;
-  success: boolean;
-  output?: Record<string, unknown>;
-  error?: string;
-}
-
-/** Result of workflow execution */
-export interface WorkflowExecutionResult {
-  success: boolean;
-  workflowId: string;
-  duration: number;
-  nodeOutputs: NodeOutputs;
-  nodeErrors?: Record<string, Error>;
-  error?: string;
-  completedCount: number;
-}
-
-/** Options for running a workflow */
-export interface RunWorkflowOptions {
-  nodes: Node[];
-  edges: Edge[];
-  context?: ExecutionContext;
-  onNodeStart?: (node: Node) => void;
-  onNodeComplete?: (node: Node, output: Record<string, unknown>) => void;
-  onNodeError?: (node: Node, error: Error) => void;
-  onProgress?: (progress: ProgressData) => void;
-}
-
-/** Options for running a single node */
-export interface RunSingleNodeOptions {
-  nodeId: string;
-  nodes: Node[];
-  edges: Edge[];
-  context?: ExecutionContext;
-  onNodeStart?: (node: Node) => void;
-  onNodeComplete?: (node: Node, output: Record<string, unknown>) => void;
-  onNodeError?: (node: Node, error: Error) => void;
-}
-
-// =============================================================================
-// Functions
-// =============================================================================
 
 /**
  * Build a dependency graph from edges
@@ -225,9 +160,20 @@ export function getNodeInputs(
 
     // Get the output from the specific handle
     const handleKey = edge.sourceHandle || 'default';
-    const outputData = (sourceOutput[handleKey] || sourceOutput.default) as
+    let outputData = (sourceOutput[handleKey] || sourceOutput.default) as
       | Record<string, unknown>
       | undefined;
+
+    // Older workflows name the handle differently from the output key (for
+    // example `video-out` vs `out`). A node with a single output is unambiguous.
+    if (!outputData) {
+      const payloads = Object.values(sourceOutput).filter(
+        (value) => value && typeof value === 'object' && 'value' in (value as object)
+      );
+      if (payloads.length === 1) {
+        outputData = payloads[0] as Record<string, unknown>;
+      }
+    }
 
     if (!outputData) return;
 
@@ -256,191 +202,4 @@ export function getNodeInputs(
   });
 
   return inputs;
-}
-
-/**
- * Execute a single node
- * @param node - Node to execute
- * @param inputs - Input data for the node
- * @param _context - Execution context (API keys, etc.)
- * @returns Node output
- */
-export async function executeNode(
-  node: Node,
-  inputs: NodeInputs,
-  _context: ExecutionContext
-): Promise<Record<string, unknown>> {
-  const { type } = node;
-
-  switch (type) {
-    case 'display-text':
-    case 'markdown': {
-      // Output nodes just receive and display data
-      const textInput = inputs['text-in'];
-      const value = Array.isArray(textInput)
-        ? textInput.map((i) => i.value).join('')
-        : (textInput as InputDataWithMeta | undefined)?.value || '';
-      return {
-        input: value,
-      };
-    }
-
-    default:
-      // For custom or unknown nodes, just pass through
-      return { passthrough: true };
-  }
-}
-
-/**
- * Run workflow using DAG-based execution
- * @param params - Execution parameters
- * @returns Execution results
- */
-export async function runWorkflowDAG({
-  nodes,
-  edges,
-  context = {},
-  onNodeStart = () => {},
-  onNodeComplete = () => {},
-  onNodeError = () => {},
-  onProgress = () => {},
-}: RunWorkflowOptions): Promise<WorkflowExecutionResult> {
-  const startTime = Date.now();
-  const workflowId = `workflow-${startTime}`;
-  const nodeOutputs: NodeOutputs = {};
-  const nodeErrors: Record<string, Error> = {};
-  let completedCount = 0;
-
-  try {
-    // Build dependency graph
-    const { graph, inDegree } = buildDependencyGraph(nodes, edges);
-
-    // Get execution layers via topological sort
-    const layers = topologicalSort(nodes, graph, inDegree);
-
-    logger.debug(`[WorkflowRunner] Executing ${nodes.length} nodes in ${layers.length} layers`);
-
-    // Execute each layer
-    for (let layerIndex = 0; layerIndex < layers.length; layerIndex++) {
-      const layer = layers[layerIndex] ?? [];
-      logger.debug(`[WorkflowRunner] Layer ${layerIndex + 1}: ${layer.length} nodes`);
-
-      // Execute all nodes in this layer in parallel
-      const layerPromises = layer.map(async (node): Promise<NodeExecutionResult> => {
-        try {
-          onNodeStart(node);
-
-          // Get inputs for this node
-          const inputs = getNodeInputs(node, edges, nodes, nodeOutputs);
-
-          // Execute the node
-          const output = await executeNode(node, inputs, context);
-
-          // Store output
-          nodeOutputs[node.id] = output;
-
-          completedCount++;
-          onProgress({
-            completed: completedCount,
-            total: nodes.length,
-            percentage: Math.round((completedCount / nodes.length) * 100),
-          });
-
-          onNodeComplete(node, output);
-
-          return { nodeId: node.id, success: true, output };
-        } catch (error) {
-          const err = error instanceof Error ? error : new Error(String(error));
-          logger.error(`[WorkflowRunner] Error executing node ${node.id}:`, err);
-          nodeErrors[node.id] = err;
-          onNodeError(node, err);
-
-          // Halt execution on error
-          throw new Error(`Node ${node.id} failed: ${err.message}`);
-        }
-      });
-
-      // Wait for all nodes in this layer to complete
-      await Promise.all(layerPromises);
-    }
-
-    const duration = Date.now() - startTime;
-    logger.debug(`[WorkflowRunner] Workflow completed in ${duration}ms`);
-
-    return {
-      success: true,
-      workflowId,
-      duration,
-      nodeOutputs,
-      completedCount,
-    };
-  } catch (error) {
-    const duration = Date.now() - startTime;
-    const err = error instanceof Error ? error : new Error(String(error));
-    logger.error(`[WorkflowRunner] Workflow failed:`, err);
-
-    return {
-      success: false,
-      workflowId,
-      duration,
-      error: err.message,
-      nodeOutputs,
-      nodeErrors,
-      completedCount,
-    };
-  }
-}
-
-/**
- * Execute a single node and its downstream dependencies
- * @param params - Execution parameters
- * @returns Execution results
- */
-export async function runSingleNode({
-  nodeId,
-  nodes,
-  edges,
-  context = {},
-  onNodeStart = () => {},
-  onNodeComplete = () => {},
-  onNodeError = () => {},
-}: RunSingleNodeOptions): Promise<WorkflowExecutionResult> {
-  const targetNode = nodes.find((n) => n.id === nodeId);
-  if (!targetNode) {
-    throw new Error(`Node ${nodeId} not found`);
-  }
-
-  // Build dependency graph
-  const { dependencies } = buildDependencyGraph(nodes, edges);
-
-  // Get all upstream dependencies
-  const upstream = new Set<string>();
-  const queue = [nodeId];
-
-  while (queue.length > 0) {
-    const current = queue.shift() ?? '';
-    const deps = dependencies[current] || [];
-    deps.forEach((dep) => {
-      if (!upstream.has(dep)) {
-        upstream.add(dep);
-        queue.push(dep);
-      }
-    });
-  }
-
-  // Create subgraph with target node and its dependencies
-  const subgraphNodes = nodes.filter((n) => upstream.has(n.id) || n.id === nodeId);
-
-  // Run the subgraph
-  return runWorkflowDAG({
-    nodes: subgraphNodes,
-    edges: edges.filter(
-      (e) =>
-        subgraphNodes.find((n) => n.id === e.source) && subgraphNodes.find((n) => n.id === e.target)
-    ),
-    context,
-    onNodeStart,
-    onNodeComplete,
-    onNodeError,
-  });
 }

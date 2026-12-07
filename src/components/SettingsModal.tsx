@@ -195,6 +195,8 @@ export function SettingsModal({
     setOllamaBaseUrl,
     setLmStudioBaseUrl,
     setDefaultSaveLocation,
+    ffmpegPath,
+    setFfmpegPath,
     setShowTemplates,
     setShowAssistantPanel,
     setRunButtonUnlocked,
@@ -458,6 +460,23 @@ export function SettingsModal({
             />
           </div>
           <small className="settings-help">Default folder for saving generated media files</small>
+        </div>
+        <div className="settings-field">
+          <label className="settings-label" htmlFor="settings-ffmpeg-path">
+            ffmpeg Location
+          </label>
+          <input
+            id="settings-ffmpeg-path"
+            type="text"
+            value={ffmpegPath || ''}
+            onChange={(e) => setFfmpegPath(e.target.value)}
+            placeholder="Found automatically"
+            className="settings-input"
+          />
+          <small className="settings-help">
+            Extract Frame, Join Clips, Add Audio and Trim Clip run ffmpeg on this computer. Set the
+            path only if it is installed somewhere unusual.
+          </small>
         </div>
       </div>
 

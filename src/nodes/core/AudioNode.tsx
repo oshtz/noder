@@ -1,24 +1,32 @@
-import React, {
-  useState,
-  useEffect,
-  useCallback,
-  useMemo,
-  MouseEvent,
-  SyntheticEvent,
-} from 'react';
-import { useEdges, Edge, Position } from 'reactflow';
-import { invoke } from '@tauri-apps/api/core';
+/**
+ * AudioNode - Generates audio (music, speech, sound effects) from a prompt.
+ */
+
+import React, { useState, useCallback, MouseEvent } from 'react';
+import { Position } from '@xyflow/react';
 import BaseNode from '../../components/BaseNode';
+import { OutputStrip } from '../../components/OutputStrip';
+import { useOutputItems } from '../../hooks/useOutputItems';
+import { useMediaSrc } from '../../hooks/useLocalMediaSrc';
 import { SchemaForm } from '../../components/SchemaForm';
 import { NodeSettingsPopover } from '../../components/NodeSettingsPopover';
-import { ReplicateModelPicker } from '../../components/ReplicateModelPicker';
 import { MinimalPromptInput } from '../../components/MinimalPromptInput';
-import { HANDLE_TYPES, HandleDataType } from '../../constants/handleTypes';
-import { getNodeSchema, parseNodeData, NodeSchemaDefinition } from '../nodeSchemas';
+import { HandleDataType } from '../../constants/handleTypes';
+import { getNodeSchema, NodeSchemaDefinition } from '../nodeSchemas';
 import NodeSettingsClipboard from '../../components/NodeSettingsClipboard';
-import { emit, on } from '../../utils/eventBus';
+import { useNodeForm } from '../../hooks/useNodeForm';
+import { useNodeRun } from '../../hooks/useNodeRun';
+import { useChipPreview } from '../../hooks/useConnectedChips';
+import { modelBadge } from '../../utils/nodeData';
+import { useImageNodeSchema } from '../../hooks/useImageNodeSchema';
+import {
+  ChipPreviewToggle,
+  ModelPickerOverlay,
+  ModelSchemaStatus,
+  NodeErrorBanner,
+  getSchemaProvider,
+} from './nodeShared';
 
-import { logger } from '../../utils/logger';
 // =============================================================================
 // Types
 // =============================================================================
@@ -43,7 +51,7 @@ interface AudioNodeData {
   output: string | null;
   status: string;
   metadata?: string;
-  chipValues?: Record<string, string>;
+  isProcessing?: boolean;
 }
 
 interface AudioNodeProps {
@@ -57,25 +65,8 @@ interface CreateNodeParams {
   handleRemoveNode: (id: string) => void;
   position?: { x: number; y: number };
   defaultModel?: string;
-}
-
-interface ContentPayload {
-  type: string;
-  value?: string;
-  chipId?: string;
-  isChip?: boolean;
-  model?: string;
-  fromWorkflow?: boolean;
-}
-
-interface NodeContentChangedEvent {
-  detail: {
-    sourceId?: string;
-    targetId?: string;
-    sourceHandle?: string;
-    targetHandle?: string;
-    content?: ContentPayload;
-  };
+  /** Provider the default model runs on (from Settings). */
+  defaultProvider?: string;
 }
 
 interface FormState {
@@ -84,13 +75,6 @@ interface FormState {
   duration?: number;
   temperature?: number;
   [key: string]: unknown;
-}
-
-interface Prediction {
-  id: string;
-  status: string;
-  output?: string | string[];
-  error?: string;
 }
 
 // =============================================================================
@@ -110,6 +94,7 @@ export const createNode = ({
   handleRemoveNode,
   position,
   defaultModel,
+  defaultProvider,
 }: CreateNodeParams): {
   id: string;
   type: string;
@@ -127,6 +112,7 @@ export const createNode = ({
     handles,
     ...definition.defaults,
     ...(defaultModel ? { model: defaultModel } : {}),
+    ...(defaultModel && defaultProvider ? { provider: defaultProvider } : {}),
     output: null,
     status: 'idle',
   } as AudioNodeData,
@@ -137,212 +123,33 @@ export const createNode = ({
 // =============================================================================
 
 const AudioNode: React.FC<AudioNodeProps> = ({ id, data, selected = false }) => {
-  const edges = useEdges();
-  const [formState, setFormState] = useState<FormState>(
-    () => parseNodeData(definition, data) as FormState
-  );
-  const [status, setStatus] = useState<string>('idle');
-  const [error, setError] = useState<string | null>(null);
-  const [audioUrl, setAudioUrl] = useState<string | null>(data.output || null);
-  const [_isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const { formState, settings, setField, applyForm } = useNodeForm<FormState>(id, definition, data);
+  const { isProcessing, error, handleGenerate } = useNodeRun(id, data);
+  const { hasChipsConnected, promptWithChips } = useChipPreview(id, formState.prompt);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState<boolean>(false);
   const [showChipPreview, setShowChipPreview] = useState<boolean>(true);
+  // An output that failed to load is hidden, not deleted: the file may be back later.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (data.output && data.output !== audioUrl) {
-      setAudioUrl(data.output);
-    }
-    if (!data.output && audioUrl) {
-      setAudioUrl(null);
-    }
-  }, [data.output, audioUrl]);
-
-  // Store chip values for dynamic placeholder replacement
-  const [chipValues, setChipValues] = useState<Record<string, string>>({});
-
-  // Check if any chips are connected
-  const hasChipsConnected = Object.keys(chipValues).length > 0;
-
-  // Compute prompt with chip placeholders replaced for preview
-  const promptWithChips = useMemo(() => {
-    let result = formState.prompt || '';
-    Object.entries(chipValues).forEach(([chipId, value]) => {
-      const pattern = new RegExp(`__${chipId}__`, 'gi');
-      result = result.replace(pattern, value);
+  // The model's own parameters (voice, speed, format...).
+  const schemaProvider = getSchemaProvider(formState.model, 'audio', data.provider);
+  const { dynamicFields, schemaStatus, schemaError, activeDefinition, refreshSchema } =
+    useImageNodeSchema({
+      nodeId: id,
+      modelId: formState.model,
+      definition,
+      data: data as Record<string, unknown>,
+      enabled: schemaProvider !== null,
+      provider: schemaProvider || 'replicate',
     });
-    return result;
-  }, [formState.prompt, chipValues]);
 
-  // Listen for input from connected nodes
-  useEffect(() => {
-    const handleNodeContentChanged = (event: NodeContentChangedEvent): void => {
-      const { targetId, content } = event.detail;
+  const results = useOutputItems(id, data);
+  // The saved copy outlives the provider's URL.
+  const output = useMediaSrc(results.activeSource, results.activeValue).src;
+  const audioUrl = output && output !== failedUrl ? output : null;
 
-      if (targetId === id) {
-        // Handle chip inputs - store separately for placeholder replacement
-        if (content?.isChip && content?.chipId) {
-          setChipValues((prev) => ({
-            ...prev,
-            [content.chipId as string]: content.value || '',
-          }));
-          data.chipValues = {
-            ...(data.chipValues || {}),
-            [content.chipId as string]: content.value || '',
-          };
-        } else if (content?.type === HANDLE_TYPES.TEXT.type) {
-          setFormState((prev) => {
-            const next = { ...prev, prompt: content.value || '' };
-            data.prompt = next.prompt;
-            return next;
-          });
-        }
-      }
-    };
-
-    const offNodeContentChanged = on(
-      'nodeContentChanged',
-      handleNodeContentChanged as (event: unknown) => void
-    );
-    return () => offNodeContentChanged();
-  }, [id, data]);
-
-  // Close model picker when clicking outside
-  useEffect(() => {
-    if (!isModelPickerOpen) return;
-
-    const handleClickOutside = (event: globalThis.MouseEvent): void => {
-      const target = event.target as Element;
-      const modelPicker = target.closest('.replicate-model-picker');
-      const metadataBadge = target.closest('.node-metadata-badge');
-
-      if (!modelPicker && !metadataBadge) {
-        setIsModelPickerOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isModelPickerOpen]);
-
-  const dispatchOutput = useCallback(
-    (value: string): void => {
-      const outgoing = edges.filter(
-        (edge: Edge) => edge.source === id && edge.sourceHandle === 'audio-out'
-      );
-
-      const payload: ContentPayload = {
-        type: HANDLE_TYPES.AUDIO.type,
-        value,
-        model: formState.model,
-        fromWorkflow: true,
-      };
-
-      outgoing.forEach((edge: Edge) => {
-        emit('nodeContentChanged', {
-          sourceId: id,
-          targetId: edge.target,
-          sourceHandle: edge.sourceHandle,
-          targetHandle: edge.targetHandle,
-          content: payload,
-        });
-      });
-    },
-    [edges, id, formState.model]
-  );
-
-  const handleGenerate = async (): Promise<void> => {
-    setStatus('processing');
-    setError(null);
-
-    try {
-      const prompt = formState.prompt || data.content || '';
-
-      if (!prompt.trim()) {
-        throw new Error('Please provide a prompt');
-      }
-
-      if (!formState.model.trim()) {
-        throw new Error('Please specify a model');
-      }
-
-      // Build input for Replicate
-      const input: Record<string, unknown> = { prompt };
-
-      // Add optional parameters if provided
-      if (formState.duration) {
-        input.duration = formState.duration;
-      }
-      if (formState.temperature !== undefined) {
-        input.temperature = formState.temperature;
-      }
-
-      logger.debug('Creating Replicate audio prediction:', {
-        model: formState.model,
-        input,
-      });
-
-      const prediction = (await invoke('replicate_create_prediction', {
-        model: formState.model,
-        input,
-      })) as Prediction;
-
-      logger.debug('Prediction created:', prediction);
-
-      // Poll for completion - audio can take a while
-      let currentPrediction = prediction;
-      const maxAttempts = 180; // 3 minutes for audio generation
-      let attempts = 0;
-
-      while (
-        currentPrediction.status !== 'succeeded' &&
-        currentPrediction.status !== 'failed' &&
-        currentPrediction.status !== 'canceled' &&
-        attempts < maxAttempts
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        currentPrediction = (await invoke('replicate_get_prediction', {
-          predictionId: currentPrediction.id,
-        })) as Prediction;
-        attempts++;
-
-        // Log progress every 10 seconds
-        if (attempts % 10 === 0) {
-          logger.debug(`Polling attempt ${attempts}:`, currentPrediction.status);
-        }
-      }
-
-      if (currentPrediction.status === 'succeeded') {
-        const output = currentPrediction.output;
-        let result: string;
-
-        // Handle different output formats
-        if (Array.isArray(output) && output.length > 0) {
-          result = output[0]; // Use first audio file
-        } else if (typeof output === 'string') {
-          result = output;
-        } else {
-          throw new Error('Unexpected output format');
-        }
-
-        data.output = result;
-        data.metadata = formState.model.split('/').pop() || formState.model;
-        setAudioUrl(result);
-        dispatchOutput(result);
-      } else if (currentPrediction.status === 'failed') {
-        throw new Error(currentPrediction.error || 'Prediction failed');
-      } else if (currentPrediction.status === 'canceled') {
-        throw new Error('Prediction was canceled');
-      } else {
-        throw new Error('Prediction timed out');
-      }
-    } catch (e) {
-      logger.error('Error generating audio:', e);
-      const errorMessage = e instanceof Error ? e.message : String(e);
-      setError(errorMessage || 'Failed to run model');
-    } finally {
-      setStatus('idle');
-    }
-  };
+  const handlePromptChange = useCallback((value: string) => setField('prompt', value), [setField]);
+  const closeModelPicker = useCallback(() => setIsModelPickerOpen(false), []);
 
   return (
     <>
@@ -351,42 +158,23 @@ const AudioNode: React.FC<AudioNodeProps> = ({ id, data, selected = false }) => 
         data={{
           ...data,
           title: 'Audio Generation',
-          metadata: data.metadata || (formState.model ? formState.model.split('/').pop() : null),
+          metadata: data.metadata || modelBadge(formState.model),
           onMetadataClick: () => setIsModelPickerOpen(true),
         }}
         handles={handles}
         selected={selected}
         error={error}
-        isLoading={status === 'processing'}
-        onSettingsClick={() => setIsSettingsOpen(true)}
+        isLoading={isProcessing}
       >
-        {isModelPickerOpen && (
-          <div
-            style={{
-              position: 'absolute',
-              top: '40px',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              zIndex: 10000,
-              minWidth: '300px',
-            }}
-            className="nodrag"
-            onClick={(e: MouseEvent<HTMLDivElement>) => e.stopPropagation()}
-          >
-            <ReplicateModelPicker
-              value={formState.model}
-              onChange={(newModel: string) => {
-                const next = { ...formState, model: newModel };
-                setFormState(next);
-                data.model = newModel;
-                data.metadata = newModel.split('/').pop();
-                setIsModelPickerOpen(false);
-              }}
-              placeholder="Search for audio models..."
-              collectionSlug={null}
-            />
-          </div>
-        )}
+        <ModelPickerOverlay
+          nodeId={id}
+          isOpen={isModelPickerOpen}
+          onClose={closeModelPicker}
+          value={formState.model}
+          modelType="audio"
+          placeholder="Search for audio models..."
+        />
+        <OutputStrip results={results} kind="audio" />
         <div
           style={{
             position: 'absolute',
@@ -407,10 +195,7 @@ const AudioNode: React.FC<AudioNodeProps> = ({ id, data, selected = false }) => 
                   width: '100%',
                   maxWidth: '100%',
                 }}
-                onError={(e: SyntheticEvent<HTMLAudioElement>) => {
-                  logger.error('Failed to load audio preview:', e);
-                  setAudioUrl(null);
-                }}
+                onError={() => setFailedUrl(output)}
               />
               <div
                 className="prompt-overlay-container"
@@ -452,19 +237,15 @@ const AudioNode: React.FC<AudioNodeProps> = ({ id, data, selected = false }) => 
                     value={formState.prompt || ''}
                     previewValue={promptWithChips}
                     showPreview={showChipPreview && hasChipsConnected}
-                    onChange={(value: string) => {
-                      const next = { ...formState, prompt: value };
-                      setFormState(next);
-                      data.prompt = value;
-                    }}
+                    onChange={handlePromptChange}
                     onSubmit={handleGenerate}
-                    placeholder="Type something or generate without a prompt"
-                    isProcessing={status === 'processing'}
+                    placeholder="Describe the audio to generate"
+                    isProcessing={isProcessing}
                   />
                 </div>
               </div>
             </>
-          ) : status === 'processing' ? (
+          ) : isProcessing ? (
             <div
               style={{
                 color: 'var(--text-color)',
@@ -486,103 +267,44 @@ const AudioNode: React.FC<AudioNodeProps> = ({ id, data, selected = false }) => 
             >
               <MinimalPromptInput
                 value={formState.prompt || ''}
-                onChange={(value: string) => {
-                  const next = { ...formState, prompt: value };
-                  setFormState(next);
-                  data.prompt = value;
-                }}
+                onChange={handlePromptChange}
                 onSubmit={handleGenerate}
-                placeholder="Type something or generate without a prompt"
-                isProcessing={status === 'processing'}
+                placeholder="Describe the audio to generate"
+                isProcessing={isProcessing}
               />
             </div>
           )}
         </div>
-        {error && (
-          <div
-            style={{
-              color: '#ef4444',
-              fontSize: '12px',
-              marginTop: '8px',
-              padding: '8px',
-              background: 'rgba(239, 68, 68, 0.1)',
-              borderRadius: '4px',
-            }}
-          >
-            {error}
-          </div>
-        )}
+        <NodeErrorBanner error={error} />
       </BaseNode>
 
-      <NodeSettingsPopover
-        isOpen={selected && !data.usePersistentInspector}
-        onClose={() => {}}
-        title="Audio Generation Settings"
-        renderToPortal={true}
-      >
-        <NodeSettingsClipboard
-          nodeType={NODE_TYPE}
-          values={formState}
-          onApply={(next: FormState) => {
-            setFormState(next);
-            Object.assign(data, next);
-            if (next.model) {
-              data.metadata = next.model.split('/').pop();
-            }
-          }}
-        />
+      <NodeSettingsPopover nodeId={id} isOpen={selected} title="Audio Generation Settings">
+        <NodeSettingsClipboard nodeType={NODE_TYPE} values={settings} onApply={applyForm} />
         {hasChipsConnected && (
-          <div
-            className="chip-preview-toggle"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '8px 0',
-              borderBottom: '1px solid var(--border-color, #333)',
-              marginBottom: '8px',
-            }}
-          >
-            <span style={{ fontSize: '12px', color: 'var(--text-color)' }}>Show chip preview</span>
-            <button
-              onClick={() => setShowChipPreview(!showChipPreview)}
-              style={{
-                background: showChipPreview ? 'var(--primary-color, #6366f1)' : 'transparent',
-                border: '1px solid var(--primary-color, #6366f1)',
-                borderRadius: '4px',
-                padding: '4px 8px',
-                fontSize: '10px',
-                fontWeight: '600',
-                color: showChipPreview ? 'white' : 'var(--primary-color, #6366f1)',
-                cursor: 'pointer',
-              }}
-            >
-              {showChipPreview ? 'ON' : 'OFF'}
-            </button>
-          </div>
+          <ChipPreviewToggle
+            show={showChipPreview}
+            onToggle={() => setShowChipPreview(!showChipPreview)}
+          />
         )}
-        <SchemaForm
-          definition={definition}
-          values={formState}
-          onChange={(next: FormState) => {
-            setFormState(next);
-            Object.assign(data, next);
-            if (next.model) {
-              data.metadata = next.model.split('/').pop();
-            }
-          }}
-        />
+        {schemaProvider && (
+          <ModelSchemaStatus
+            status={schemaStatus}
+            error={schemaError}
+            fieldCount={dynamicFields.length}
+            onRefresh={refreshSchema}
+          />
+        )}
+        <SchemaForm definition={activeDefinition} values={formState} onChange={applyForm} />
         <button
           className="primary-button"
           onClick={(e: MouseEvent<HTMLButtonElement>) => {
             e.preventDefault();
             handleGenerate();
-            setIsSettingsOpen(false);
           }}
-          disabled={status === 'processing'}
+          disabled={isProcessing}
           style={{ marginTop: 12, width: '100%' }}
         >
-          {status === 'processing' ? 'Generating...' : 'Generate Audio'}
+          {isProcessing ? 'Generating...' : 'Generate Audio'}
         </button>
       </NodeSettingsPopover>
     </>

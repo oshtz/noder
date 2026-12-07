@@ -5,7 +5,7 @@
  * with consistent metadata and versioning.
  */
 
-import type { Node, Edge, Viewport } from 'reactflow';
+import type { Node, Edge, Viewport } from '@xyflow/react';
 import type { WorkflowOutput } from '../types/components';
 
 // =============================================================================
@@ -169,6 +169,29 @@ export const buildWorkflowDocument = ({
   return document;
 };
 
+/** Fields the canvas works out for itself; they are not part of a saved workflow. */
+export const CANVAS_ONLY_NODE_FIELDS = [
+  'measured',
+  'selected',
+  'dragging',
+  'resizing',
+  'positionAbsolute',
+] as const;
+
+/**
+ * Bring a stored node up to date: workflows saved before the React Flow 12
+ * upgrade name a node's group `parentNode` and carry canvas-only state.
+ */
+export const migrateNode = (raw: unknown): Node => {
+  const node = { ...(raw as Record<string, unknown>) };
+  if (typeof node.parentNode === 'string' && !node.parentId) {
+    node.parentId = node.parentNode;
+  }
+  delete node.parentNode;
+  CANVAS_ONLY_NODE_FIELDS.forEach((field) => delete node[field]);
+  return node as unknown as Node;
+};
+
 /**
  * Migrate a raw workflow payload to the current schema
  * Handles both direct workflow data and Tauri-wrapped { id, name, data } format
@@ -197,7 +220,7 @@ export const migrateWorkflowDocument = (
   const migrated = buildWorkflowDocument({
     id: raw.id || payload.id,
     name: payload.name || raw.name,
-    nodes: nodes as Node[],
+    nodes: nodes.filter((node) => node && typeof node === 'object').map(migrateNode),
     edges: edges as Edge[],
     outputs: outputs as WorkflowOutput[],
     viewport,

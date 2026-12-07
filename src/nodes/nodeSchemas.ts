@@ -1,5 +1,5 @@
 import { z, ZodTypeAny, ZodObject, ZodRawShape } from 'zod';
-import { Position } from 'reactflow';
+import { Position } from '@xyflow/react';
 import { HANDLE_TYPES } from '../constants/handleTypes';
 
 // ============================================================================
@@ -64,9 +64,24 @@ export interface Handle {
   position: Position;
   dataType: string;
   style?: React.CSSProperties;
+  /** Shown next to the port when a node has several inputs. */
+  label?: string;
 }
 
-export type NodeType = 'text' | 'image' | 'upscaler' | 'video' | 'audio' | 'chip' | 'media';
+export type NodeType =
+  | 'text'
+  | 'image'
+  | 'upscaler'
+  | 'video'
+  | 'audio'
+  | 'chip'
+  | 'media'
+  | 'list'
+  | 'element'
+  | 'extract-frame'
+  | 'join-clips'
+  | 'add-audio'
+  | 'trim-clip';
 
 export interface NodeDefinition {
   type: NodeType;
@@ -103,7 +118,11 @@ const toZodField = (field: Field): ZodTypeAny => {
           : typeof numField.min === 'number'
             ? numField.min
             : 0;
-      let base = z.number({ invalid_type_error: `${numField.label} must be a number` });
+      // Only a value of the wrong type gets this message; limits keep their own.
+      let base = z.number({
+        error: (issue) =>
+          issue.code === 'invalid_type' ? `${numField.label} must be a number` : undefined,
+      });
       if (typeof numField.min === 'number') base = base.min(numField.min);
       if (typeof numField.max === 'number') base = base.max(numField.max);
       return z.preprocess((value) => {
@@ -138,7 +157,7 @@ const toZodField = (field: Field): ZodTypeAny => {
 const buildSchema = <T extends NodeDefinition>(
   definition: T
 ): T & { zod: ZodObject<ZodRawShape>; defaults: Record<string, unknown> } => {
-  const shape: ZodRawShape = {};
+  const shape: Record<string, ZodTypeAny> = {};
   const defaults: Record<string, unknown> = {};
 
   (definition.fields || []).forEach((field) => {
@@ -170,8 +189,8 @@ const buildSchema = <T extends NodeDefinition>(
     }
   });
 
-  // Use passthrough() to preserve unknown fields (like aspect_ratio from dynamic model schemas)
-  const zodSchema = z.object(shape).passthrough();
+  // A loose object keeps unknown fields (like aspect_ratio from dynamic model schemas).
+  const zodSchema = z.looseObject(shape);
   const parsedDefaults = zodSchema.safeParse(defaults);
 
   return {
@@ -195,7 +214,7 @@ const textDefinition = buildSchema({
       type: 'text' as const,
       placeholder: 'openai/gpt-4o-mini',
       default: 'openai/gpt-4o-mini',
-      help: 'Replicate text/LLM model (e.g., openai/gpt-4o-mini, meta/llama-3)',
+      help: 'Model id (e.g., openai/gpt-4o-mini, anthropic/claude-sonnet-4.5, ollama/llama3)',
     },
     {
       key: 'prompt',
@@ -269,7 +288,7 @@ const imageDefinition = buildSchema({
       type: 'text' as const,
       placeholder: 'black-forest-labs/flux-2-klein-4b',
       default: 'black-forest-labs/flux-2-klein-4b',
-      help: 'Replicate image model (e.g., flux-2-klein-4b, sdxl, stable-diffusion)',
+      help: 'Model id (e.g., black-forest-labs/flux-2-klein-4b, fal-ai/flux/dev)',
     },
     {
       key: 'prompt',
@@ -329,7 +348,18 @@ const imageDefinition = buildSchema({
       type: 'target' as const,
       position: Position.Left,
       dataType: 'any',
-      style: { top: '50%' },
+      style: { top: '38%' },
+      label: 'Prompt or image',
+    },
+    {
+      // Images that guide the look (a character, a product, a style) rather
+      // than being edited.
+      id: 'reference',
+      type: 'target' as const,
+      position: Position.Left,
+      dataType: HANDLE_TYPES.IMAGE.dataType,
+      style: { top: '62%' },
+      label: 'Reference',
     },
     {
       id: 'out',
@@ -351,7 +381,7 @@ const upscalerDefinition = buildSchema({
       type: 'text' as const,
       placeholder: 'recraft-ai/recraft-crisp-upscale',
       default: 'recraft-ai/recraft-crisp-upscale',
-      help: 'Replicate upscaler model (e.g., recraft-ai/recraft-crisp-upscale, nightmareai/real-esrgan)',
+      help: 'Model id (e.g., recraft-ai/recraft-crisp-upscale, nightmareai/real-esrgan)',
     },
     {
       key: 'imageUrl',
@@ -407,7 +437,7 @@ const videoDefinition = buildSchema({
       type: 'text' as const,
       placeholder: 'lightricks/ltx-2-fast',
       default: 'lightricks/ltx-2-fast',
-      help: 'Replicate video model. Text-to-video: lightricks/ltx-2-fast, Image-to-video: lightricks/ltx-2-fast',
+      help: 'Model id (e.g., lightricks/ltx-2-fast, google/veo-3.1-fast for start and end frames)',
     },
     {
       key: 'prompt',
@@ -423,7 +453,7 @@ const videoDefinition = buildSchema({
       type: 'text' as const,
       placeholder: 'https://... or connect an image input',
       default: '',
-      help: 'Optional starting image for image-to-video models',
+      help: 'Optional start frame for image-to-video models',
     },
     {
       key: 'videoUrl',
@@ -466,7 +496,40 @@ const videoDefinition = buildSchema({
       type: 'target' as const,
       position: Position.Left,
       dataType: 'any', // Accepts text, image, or video - node determines type from connection
-      style: { top: '50%' },
+      style: { top: '18%' },
+      label: 'Prompt or input',
+    },
+    {
+      id: 'start-frame',
+      type: 'target' as const,
+      position: Position.Left,
+      dataType: HANDLE_TYPES.IMAGE.dataType,
+      style: { top: '36%' },
+      label: 'Start frame',
+    },
+    {
+      id: 'end-frame',
+      type: 'target' as const,
+      position: Position.Left,
+      dataType: HANDLE_TYPES.IMAGE.dataType,
+      style: { top: '52%' },
+      label: 'End frame',
+    },
+    {
+      id: 'reference',
+      type: 'target' as const,
+      position: Position.Left,
+      dataType: HANDLE_TYPES.IMAGE.dataType,
+      style: { top: '68%' },
+      label: 'Reference',
+    },
+    {
+      id: 'audio-in',
+      type: 'target' as const,
+      position: Position.Left,
+      dataType: HANDLE_TYPES.AUDIO.dataType,
+      style: { top: '84%' },
+      label: 'Audio',
     },
     {
       id: 'video-out',
@@ -488,7 +551,7 @@ const audioDefinition = buildSchema({
       type: 'text' as const,
       placeholder: 'google/lyria-2',
       default: 'google/lyria-2',
-      help: 'Replicate audio model (e.g., google/lyria-2, meta/musicgen)',
+      help: 'Model id (e.g., google/lyria-2, meta/musicgen)',
     },
     {
       key: 'prompt',
@@ -662,6 +725,191 @@ const mediaDefinition = buildSchema({
   ],
 });
 
+const destinationField = {
+  key: 'destinationFolder',
+  label: 'Save Location',
+  type: 'text' as const,
+  placeholder: 'Downloads/noder',
+  default: '',
+  help: 'Folder for the result. Leave empty for the default (Downloads/noder)',
+};
+
+const mediaIn = (dataType: string, top: string, label?: string, id = 'in'): Handle => ({
+  id,
+  type: 'target',
+  position: Position.Left,
+  dataType,
+  style: { top },
+  ...(label ? { label } : {}),
+});
+
+const mediaOut = (dataType: string): Handle => ({
+  id: 'out',
+  type: 'source',
+  position: Position.Right,
+  dataType,
+  style: { top: '50%' },
+});
+
+const listDefinition = buildSchema({
+  type: 'list' as const,
+  title: 'List',
+  fields: [
+    {
+      key: 'items',
+      label: 'Items',
+      type: 'textarea' as const,
+      placeholder: 'One item per line',
+      rows: 6,
+      default: '',
+      help: 'Used when no text is connected. Nodes after a list run once per item.',
+    },
+    {
+      key: 'mode',
+      label: 'Split connected text by',
+      type: 'select' as const,
+      options: ['auto', 'lines', 'paragraphs', 'json'],
+      default: 'auto',
+      help: 'auto reads a JSON array, blank-line blocks or one item per line',
+    },
+    {
+      key: 'maxItems',
+      label: 'Maximum items',
+      type: 'number' as const,
+      min: 1,
+      max: 24,
+      default: 8,
+      help: 'Every item is a separate generation: this caps the cost of one run',
+    },
+    {
+      key: 'template',
+      label: 'Wrap each item (optional)',
+      type: 'text' as const,
+      placeholder: 'Cinematic still, {item}, 35mm film',
+      default: '',
+      help: '{item} is replaced by the item, {index} by its number',
+    },
+  ],
+  handles: [mediaIn(HANDLE_TYPES.TEXT.dataType, '50%'), mediaOut(HANDLE_TYPES.TEXT.dataType)],
+});
+
+const elementDefinition = buildSchema({
+  type: 'element' as const,
+  title: 'Element',
+  fields: [
+    {
+      key: 'name',
+      label: 'Name',
+      type: 'text' as const,
+      placeholder: 'Mara',
+      default: '',
+      help: 'Write @Name in a prompt to place the element there',
+    },
+    {
+      key: 'description',
+      label: 'Description',
+      type: 'textarea' as const,
+      placeholder: 'A woman in her 30s with short silver hair, green raincoat...',
+      rows: 3,
+      default: '',
+      help: 'Added to every prompt the element is connected to',
+    },
+  ],
+  handles: [mediaIn(HANDLE_TYPES.IMAGE.dataType, '50%'), mediaOut(HANDLE_TYPES.IMAGE.dataType)],
+});
+
+const extractFrameDefinition = buildSchema({
+  type: 'extract-frame' as const,
+  title: 'Extract Frame',
+  fields: [
+    {
+      key: 'position',
+      label: 'Frame',
+      type: 'select' as const,
+      options: ['last', 'first', 'time'],
+      default: 'last',
+      help: 'The last frame continues a clip into the next one',
+    },
+    {
+      key: 'timeSeconds',
+      label: 'Time (seconds)',
+      type: 'number' as const,
+      min: 0,
+      max: 3600,
+      step: 0.1,
+      default: 0,
+      help: 'Used when Frame is "time"',
+    },
+    destinationField,
+  ],
+  handles: [mediaIn(HANDLE_TYPES.VIDEO.dataType, '50%'), mediaOut(HANDLE_TYPES.IMAGE.dataType)],
+});
+
+const joinClipsDefinition = buildSchema({
+  type: 'join-clips' as const,
+  title: 'Join Clips',
+  fields: [
+    destinationField,
+    {
+      key: 'filename',
+      label: 'File name (optional)',
+      type: 'text' as const,
+      placeholder: 'final-cut.mp4',
+      default: '',
+    },
+  ],
+  handles: [mediaIn(HANDLE_TYPES.VIDEO.dataType, '50%'), mediaOut(HANDLE_TYPES.VIDEO.dataType)],
+});
+
+const addAudioDefinition = buildSchema({
+  type: 'add-audio' as const,
+  title: 'Add Audio',
+  fields: [
+    {
+      key: 'mode',
+      label: 'Existing sound',
+      type: 'select' as const,
+      options: ['replace', 'mix'],
+      default: 'replace',
+      help: "replace drops the clip's own sound; mix keeps it under the new track",
+    },
+    destinationField,
+  ],
+  handles: [
+    mediaIn(HANDLE_TYPES.VIDEO.dataType, '36%', 'Video'),
+    mediaIn(HANDLE_TYPES.AUDIO.dataType, '64%', 'Audio', 'audio-in'),
+    mediaOut(HANDLE_TYPES.VIDEO.dataType),
+  ],
+});
+
+const trimClipDefinition = buildSchema({
+  type: 'trim-clip' as const,
+  title: 'Trim Clip',
+  fields: [
+    {
+      key: 'startSeconds',
+      label: 'Start (seconds)',
+      type: 'number' as const,
+      min: 0,
+      max: 3600,
+      step: 0.1,
+      default: 0,
+    },
+    {
+      key: 'durationSeconds',
+      label: 'Length (seconds)',
+      type: 'number' as const,
+      min: 0,
+      max: 3600,
+      step: 0.1,
+      default: 0,
+      help: '0 keeps everything after the start',
+    },
+    destinationField,
+  ],
+  handles: [mediaIn(HANDLE_TYPES.VIDEO.dataType, '50%'), mediaOut(HANDLE_TYPES.VIDEO.dataType)],
+});
+
 // ============================================================================
 // Exports
 // ============================================================================
@@ -674,6 +922,12 @@ export const NODE_SCHEMAS: Record<NodeType, BuiltNodeSchema> = {
   [audioDefinition.type]: audioDefinition,
   [chipDefinition.type]: chipDefinition,
   [mediaDefinition.type]: mediaDefinition,
+  [listDefinition.type]: listDefinition,
+  [elementDefinition.type]: elementDefinition,
+  [extractFrameDefinition.type]: extractFrameDefinition,
+  [joinClipsDefinition.type]: joinClipsDefinition,
+  [addAudioDefinition.type]: addAudioDefinition,
+  [trimClipDefinition.type]: trimClipDefinition,
 };
 
 export const getNodeSchema = (type: NodeType | string): BuiltNodeSchema | undefined =>

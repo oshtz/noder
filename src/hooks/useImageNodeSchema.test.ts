@@ -17,6 +17,7 @@ vi.mock('../utils/runtime', () => ({
 }));
 
 import { useImageNodeSchema } from './useImageNodeSchema';
+import { emit } from '../utils/eventBus';
 
 // Import after mocks are set up
 import { fetchModelSchema, clearSchemaCache } from '../utils/replicateSchemaCache';
@@ -27,7 +28,6 @@ import {
   type DynamicField,
   type ModelSchema,
 } from '../utils/schemaFieldBuilder';
-import type { ImageFormState } from '../types/imageNode';
 
 // Simple type for mock definition (avoiding heavy zod imports from nodeSchemas)
 interface MockNodeDefinition {
@@ -78,13 +78,10 @@ const createMockDynamicFields = (fields: Partial<DynamicField>[] = []): DynamicF
 // Shared stable objects for tests - IMPORTANT: These must be stable references
 // to avoid infinite re-render loops in the hook's useEffect
 const _STABLE_DEFINITION = createMockDefinition();
-const _STABLE_FORM_STATE: ImageFormState = { model: '' };
 const _STABLE_DATA: Record<string, unknown> = {};
 
 describe('useImageNodeSchema', () => {
-  let mockSetFormState: ReturnType<typeof vi.fn>;
   let _stableDefinition: MockNodeDefinition;
-  let _stableFormState: ImageFormState;
   let _stableData: Record<string, unknown>;
 
   beforeEach(() => {
@@ -92,15 +89,8 @@ describe('useImageNodeSchema', () => {
     vi.mocked(isTauriRuntime).mockReturnValue(true);
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    mockSetFormState = vi.fn((updater) => {
-      if (typeof updater === 'function') {
-        return updater({});
-      }
-      return updater;
-    });
     // Reset stable objects for each test
     _stableDefinition = createMockDefinition();
-    _stableFormState = { model: '' };
     _stableData = {};
   });
 
@@ -114,15 +104,13 @@ describe('useImageNodeSchema', () => {
   describe('initial state with no modelId', () => {
     it('should return idle status when modelId is empty', () => {
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: '' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: '',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -134,15 +122,13 @@ describe('useImageNodeSchema', () => {
 
     it('should not fetch schema when modelId is empty', () => {
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: '' };
       const data: Record<string, unknown> = {};
 
       renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: '',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -152,15 +138,13 @@ describe('useImageNodeSchema', () => {
 
     it('should return base definition as activeDefinition when no dynamic fields', () => {
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: '' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: '',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -177,15 +161,13 @@ describe('useImageNodeSchema', () => {
       vi.mocked(isTauriRuntime).mockReturnValue(false);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -202,15 +184,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -226,15 +206,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: '  owner/model-name  ',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -257,15 +235,13 @@ describe('useImageNodeSchema', () => {
       mockedFetchModelSchema.mockReturnValueOnce(fetchPromise as never);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -290,10 +266,9 @@ describe('useImageNodeSchema', () => {
       const { result, rerender } = renderHook(
         ({ modelId }) =>
           useImageNodeSchema({
+            nodeId: 'node-1',
             modelId,
             definition,
-            formState: { model: modelId },
-            setFormState: mockSetFormState,
             data,
           }),
         { initialProps: { modelId: 'owner/model-1' } }
@@ -335,15 +310,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -359,15 +332,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -386,15 +357,13 @@ describe('useImageNodeSchema', () => {
       mockedFetchModelSchema.mockRejectedValueOnce(new Error('Network error'));
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -408,15 +377,13 @@ describe('useImageNodeSchema', () => {
       mockedFetchModelSchema.mockRejectedValueOnce(new Error('API rate limit exceeded'));
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -430,15 +397,13 @@ describe('useImageNodeSchema', () => {
       mockedFetchModelSchema.mockRejectedValueOnce({});
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -461,10 +426,9 @@ describe('useImageNodeSchema', () => {
       const { result, rerender } = renderHook(
         ({ modelId }) =>
           useImageNodeSchema({
+            nodeId: 'node-1',
             modelId,
             definition,
-            formState: { model: modelId },
-            setFormState: mockSetFormState,
             data,
           }),
         { initialProps: { modelId: 'owner/model-1' } }
@@ -501,15 +465,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -525,15 +487,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -546,387 +506,135 @@ describe('useImageNodeSchema', () => {
   });
 
   // ==========================================================================
-  // Test 7: Applying default values to formState
+  // Test 7-9: Schema defaults are written to node data through updateNodeData
   // ==========================================================================
-  describe('applying default values to formState', () => {
-    it('should apply default values from dynamic fields to formState', async () => {
-      const mockSchema = createMockSchema();
-      const mockFields = createMockDynamicFields([
-        { key: 'width', label: 'Width', type: 'number', default: 1024 },
-        { key: 'guidance_scale', label: 'Guidance Scale', type: 'number', default: 7.5 },
-      ]);
+  describe('applying schema defaults to node data', () => {
+    const dataUpdates = (): Array<{ nodeId: string; updates: Record<string, unknown> }> =>
+      vi
+        .mocked(emit)
+        .mock.calls.filter(([name]) => name === 'nodeDataUpdated')
+        .map(([, detail]) => detail as { nodeId: string; updates: Record<string, unknown> });
 
-      mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
-      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
-
+    const renderWithFields = (fields: Partial<DynamicField>[], data: Record<string, unknown>) => {
+      mockedFetchModelSchema.mockResolvedValueOnce(createMockSchema() as never);
+      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(createMockDynamicFields(fields));
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
-      const data: Record<string, unknown> = {};
-
-      renderHook(() =>
-        useImageNodeSchema({
-          modelId: 'owner/model-name',
-          definition,
-          formState,
-          setFormState: mockSetFormState,
-          data,
-        })
+      return renderHook(
+        (props: { data: Record<string, unknown> }) =>
+          useImageNodeSchema({
+            nodeId: 'node-1',
+            modelId: 'owner/model-name',
+            definition,
+            data: props.data,
+          }),
+        { initialProps: { data } }
       );
+    };
 
-      await waitFor(() => {
-        expect(mockSetFormState).toHaveBeenCalled();
-      });
+    beforeEach(() => {
+      vi.mocked(emit).mockClear();
     });
 
-    it('should apply default values for undefined formState keys', async () => {
-      const mockSchema = createMockSchema();
-      const mockFields = createMockDynamicFields([
-        { key: 'width', label: 'Width', type: 'number', default: 1024 },
-      ]);
-
-      mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
-      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
-
-      const capturedUpdates: ImageFormState[] = [];
-      const setFormStateMock = vi.fn((updater) => {
-        const result = typeof updater === 'function' ? updater({}) : updater;
-        capturedUpdates.push(result);
-        return result;
-      });
-
-      const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
-      const data: Record<string, unknown> = {};
-
-      renderHook(() =>
-        useImageNodeSchema({
-          modelId: 'owner/model-name',
-          definition,
-          formState,
-          setFormState: setFormStateMock,
-          data,
-        })
+    it('fills in defaults for settings the node does not have', async () => {
+      const { result } = renderWithFields(
+        [
+          { key: 'width', type: 'number', default: 1024 },
+          { key: 'guidance_scale', type: 'number', default: 7.5 },
+        ],
+        { model: 'owner/model-name' }
       );
 
-      await waitFor(() => {
-        expect(setFormStateMock).toHaveBeenCalled();
-        const lastUpdate = capturedUpdates[capturedUpdates.length - 1];
-        expect(lastUpdate.width).toBe(1024);
-      });
+      await waitFor(() => expect(result.current.schemaStatus).toBe('loaded'));
+
+      expect(dataUpdates()).toEqual([
+        {
+          nodeId: 'node-1',
+          updates: { width: 1024, guidance_scale: 7.5 },
+          history: false,
+        },
+      ]);
     });
 
-    it('should apply default values for null formState keys', async () => {
-      const mockSchema = createMockSchema();
-      const mockFields = createMockDynamicFields([
-        { key: 'width', label: 'Width', type: 'number', default: 1024 },
-      ]);
-
-      mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
-      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
-
-      const capturedUpdates: ImageFormState[] = [];
-      const setFormStateMock = vi.fn((updater) => {
-        const result = typeof updater === 'function' ? updater({ width: null }) : updater;
-        capturedUpdates.push(result);
-        return result;
-      });
-
-      const definition = createMockDefinition();
-      const formState: ImageFormState = {
-        model: 'owner/model-name',
-        width: null as unknown as number,
-      };
-      const data: Record<string, unknown> = {};
-
-      renderHook(() =>
-        useImageNodeSchema({
-          modelId: 'owner/model-name',
-          definition,
-          formState,
-          setFormState: setFormStateMock,
-          data,
-        })
+    it('treats null and empty string as missing', async () => {
+      const { result } = renderWithFields(
+        [
+          { key: 'width', type: 'number', default: 1024 },
+          { key: 'scheduler', type: 'text', default: 'euler' },
+        ],
+        { width: null, scheduler: '' }
       );
 
-      await waitFor(() => {
-        expect(setFormStateMock).toHaveBeenCalled();
-        const lastUpdate = capturedUpdates[capturedUpdates.length - 1];
-        expect(lastUpdate.width).toBe(1024);
-      });
+      await waitFor(() => expect(result.current.schemaStatus).toBe('loaded'));
+
+      expect(dataUpdates()[0].updates).toEqual({ width: 1024, scheduler: 'euler' });
     });
 
-    it('should apply default values for empty string formState keys', async () => {
-      const mockSchema = createMockSchema();
-      const mockFields = createMockDynamicFields([
-        { key: 'aspect_ratio', label: 'Aspect Ratio', type: 'select', default: '16:9' },
-      ]);
+    it('never mutates the data object it was given', async () => {
+      const data: Record<string, unknown> = { model: 'owner/model-name' };
+      const { result } = renderWithFields([{ key: 'width', type: 'number', default: 1024 }], data);
 
-      mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
-      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
+      await waitFor(() => expect(result.current.schemaStatus).toBe('loaded'));
 
-      const capturedUpdates: ImageFormState[] = [];
-      const setFormStateMock = vi.fn((updater) => {
-        const result = typeof updater === 'function' ? updater({ aspect_ratio: '' }) : updater;
-        capturedUpdates.push(result);
-        return result;
-      });
-
-      const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name', aspect_ratio: '' };
-      const data: Record<string, unknown> = {};
-
-      renderHook(() =>
-        useImageNodeSchema({
-          modelId: 'owner/model-name',
-          definition,
-          formState,
-          setFormState: setFormStateMock,
-          data,
-        })
-      );
-
-      await waitFor(() => {
-        expect(setFormStateMock).toHaveBeenCalled();
-        const lastUpdate = capturedUpdates[capturedUpdates.length - 1];
-        expect(lastUpdate.aspect_ratio).toBe('16:9');
-      });
-    });
-  });
-
-  // ==========================================================================
-  // Test 8: Applying default values to data object
-  // ==========================================================================
-  describe('applying default values to data object', () => {
-    it('should apply default values to data object for undefined keys', async () => {
-      const mockSchema = createMockSchema();
-      const mockFields = createMockDynamicFields([
-        { key: 'width', label: 'Width', type: 'number', default: 1024 },
-        { key: 'height', label: 'Height', type: 'number', default: 768 },
-      ]);
-
-      mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
-      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
-
-      const dataObject: Record<string, unknown> = {};
-      const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
-
-      renderHook(() =>
-        useImageNodeSchema({
-          modelId: 'owner/model-name',
-          definition,
-          formState,
-          setFormState: mockSetFormState,
-          data: dataObject,
-        })
-      );
-
-      await waitFor(() => {
-        expect(dataObject.width).toBe(1024);
-        expect(dataObject.height).toBe(768);
-      });
+      expect(data).toEqual({ model: 'owner/model-name' });
     });
 
-    it('should apply default values to data object for null keys', async () => {
-      const mockSchema = createMockSchema();
-      const mockFields = createMockDynamicFields([
-        { key: 'guidance_scale', label: 'Guidance Scale', type: 'number', default: 7.5 },
-      ]);
-
-      mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
-      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
-
-      const dataObject: Record<string, unknown> = { guidance_scale: null };
-      const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
-
-      renderHook(() =>
-        useImageNodeSchema({
-          modelId: 'owner/model-name',
-          definition,
-          formState,
-          setFormState: mockSetFormState,
-          data: dataObject,
-        })
+    it('keeps values the node already has, including 0 and false', async () => {
+      const { result } = renderWithFields(
+        [
+          { key: 'width', type: 'number', default: 1024 },
+          { key: 'seed', type: 'number', default: 42 },
+          { key: 'go_fast', type: 'boolean', default: true },
+          { key: 'steps', type: 'number', default: 28 },
+        ],
+        { width: 512, seed: 0, go_fast: false }
       );
 
-      await waitFor(() => {
-        expect(dataObject.guidance_scale).toBe(7.5);
-      });
+      await waitFor(() => expect(result.current.schemaStatus).toBe('loaded'));
+
+      expect(dataUpdates()).toHaveLength(1);
+      expect(dataUpdates()[0].updates).toEqual({ steps: 28 });
     });
 
-    it('should apply default values to data object for empty string keys', async () => {
-      const mockSchema = createMockSchema();
-      const mockFields = createMockDynamicFields([
-        { key: 'scheduler', label: 'Scheduler', type: 'select', default: 'euler' },
-      ]);
-
-      mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
-      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
-
-      const dataObject: Record<string, unknown> = { scheduler: '' };
-      const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
-
-      renderHook(() =>
-        useImageNodeSchema({
-          modelId: 'owner/model-name',
-          definition,
-          formState,
-          setFormState: mockSetFormState,
-          data: dataObject,
-        })
-      );
-
-      await waitFor(() => {
-        expect(dataObject.scheduler).toBe('euler');
-      });
-    });
-  });
-
-  // ==========================================================================
-  // Test 9: Not overwriting existing values in formState
-  // ==========================================================================
-  describe('not overwriting existing values in formState', () => {
-    it('should not overwrite existing non-empty values in formState', async () => {
-      const mockSchema = createMockSchema();
-      const mockFields = createMockDynamicFields([
-        { key: 'width', label: 'Width', type: 'number', default: 1024 },
-        { key: 'height', label: 'Height', type: 'number', default: 1024 },
-      ]);
-
-      mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
-      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
-
-      const capturedUpdates: ImageFormState[] = [];
-      const setFormStateMock = vi.fn((updater) => {
-        const result = typeof updater === 'function' ? updater({ width: 512 }) : updater;
-        capturedUpdates.push(result);
-        return result;
+    it('sends no update when nothing is missing', async () => {
+      const { result } = renderWithFields([{ key: 'width', type: 'number', default: 1024 }], {
+        width: 768,
       });
 
-      const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name', width: 512 };
-      const data: Record<string, unknown> = { width: 512 };
+      await waitFor(() => expect(result.current.schemaStatus).toBe('loaded'));
 
-      renderHook(() =>
-        useImageNodeSchema({
-          modelId: 'owner/model-name',
-          definition,
-          formState,
-          setFormState: setFormStateMock,
-          data,
-        })
-      );
-
-      await waitFor(() => {
-        expect(setFormStateMock).toHaveBeenCalled();
-        const lastUpdate = capturedUpdates[capturedUpdates.length - 1];
-        expect(lastUpdate.width).toBe(512); // Should keep existing value
-        expect(lastUpdate.height).toBe(1024); // Should apply default
-      });
+      expect(dataUpdates()).toHaveLength(0);
     });
 
-    it('should not overwrite existing values in data object', async () => {
-      const mockSchema = createMockSchema();
-      const mockFields = createMockDynamicFields([
-        { key: 'width', label: 'Width', type: 'number', default: 1024 },
-      ]);
-
-      mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
-      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
-
-      const dataObject: Record<string, unknown> = { width: 2048 };
-      const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
-
-      renderHook(() =>
-        useImageNodeSchema({
-          modelId: 'owner/model-name',
-          definition,
-          formState,
-          setFormState: mockSetFormState,
-          data: dataObject,
-        })
+    it('does not fetch the schema again when only the node data changes', async () => {
+      const { result, rerender } = renderWithFields(
+        [{ key: 'width', type: 'number', default: 1024 }],
+        { prompt: 'a' }
       );
+      await waitFor(() => expect(result.current.schemaStatus).toBe('loaded'));
 
-      await waitFor(() => {
-        expect(dataObject.width).toBe(2048); // Should keep existing value
-      });
+      // Every keystroke in the prompt gives the node a new data object.
+      rerender({ data: { prompt: 'ab', width: 1024 } });
+      rerender({ data: { prompt: 'abc', width: 1024 } });
+
+      expect(mockedFetchModelSchema).toHaveBeenCalledTimes(1);
+      expect(result.current.schemaStatus).toBe('loaded');
     });
 
-    it('should preserve zero values in formState', async () => {
-      const mockSchema = createMockSchema();
-      const mockFields = createMockDynamicFields([
-        { key: 'seed', label: 'Seed', type: 'number', default: 42 },
-      ]);
-
-      mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
-      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
-
-      const capturedUpdates: ImageFormState[] = [];
-      const setFormStateMock = vi.fn((updater) => {
-        const result = typeof updater === 'function' ? updater({ seed: 0 }) : updater;
-        capturedUpdates.push(result);
-        return result;
-      });
-
+    it('does not fetch a schema when the provider has none', () => {
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name', seed: 0 };
-      const data: Record<string, unknown> = { seed: 0 };
-
-      renderHook(() =>
+      const { result } = renderHook(() =>
         useImageNodeSchema({
-          modelId: 'owner/model-name',
+          nodeId: 'node-1',
+          modelId: 'fal-ai/flux/dev',
           definition,
-          formState,
-          setFormState: setFormStateMock,
-          data,
+          data: {},
+          enabled: false,
         })
       );
 
-      await waitFor(() => {
-        expect(setFormStateMock).toHaveBeenCalled();
-        const lastUpdate = capturedUpdates[capturedUpdates.length - 1];
-        expect(lastUpdate.seed).toBe(0); // Zero should be preserved
-      });
-    });
-
-    it('should preserve false boolean values in formState', async () => {
-      const mockSchema = createMockSchema();
-      const mockFields = createMockDynamicFields([
-        { key: 'safety_check', label: 'Safety Check', type: 'boolean', default: true },
-      ]);
-
-      mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
-      mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
-
-      const capturedUpdates: ImageFormState[] = [];
-      const setFormStateMock = vi.fn((updater) => {
-        const result = typeof updater === 'function' ? updater({ safety_check: false }) : updater;
-        capturedUpdates.push(result);
-        return result;
-      });
-
-      const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name', safety_check: false };
-      const data: Record<string, unknown> = { safety_check: false };
-
-      renderHook(() =>
-        useImageNodeSchema({
-          modelId: 'owner/model-name',
-          definition,
-          formState,
-          setFormState: setFormStateMock,
-          data,
-        })
-      );
-
-      await waitFor(() => {
-        expect(setFormStateMock).toHaveBeenCalled();
-        const lastUpdate = capturedUpdates[capturedUpdates.length - 1];
-        expect(lastUpdate.safety_check).toBe(false); // False should be preserved
-      });
+      expect(mockedFetchModelSchema).not.toHaveBeenCalled();
+      expect(result.current.schemaStatus).toBe('idle');
+      expect(result.current.dynamicFields).toEqual([]);
     });
   });
 
@@ -944,15 +652,13 @@ describe('useImageNodeSchema', () => {
       mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
 
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -976,15 +682,13 @@ describe('useImageNodeSchema', () => {
         ...mockFields,
       ] as DynamicField[]);
 
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1004,15 +708,13 @@ describe('useImageNodeSchema', () => {
       mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
 
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1028,15 +730,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1058,15 +758,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValue([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1090,15 +788,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValue([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1124,15 +820,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValue([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1166,15 +860,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1206,15 +898,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValue([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: '' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: '',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1234,15 +924,13 @@ describe('useImageNodeSchema', () => {
       vi.mocked(isTauriRuntime).mockReturnValue(false);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1261,15 +949,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValue([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1297,15 +983,13 @@ describe('useImageNodeSchema', () => {
   describe('handling empty modelId (trimmed)', () => {
     it('should treat whitespace-only modelId as empty', () => {
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: '' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: '   ',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1316,15 +1000,13 @@ describe('useImageNodeSchema', () => {
 
     it('should treat tab and newline modelId as empty', () => {
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: '' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: '\t\n',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1345,10 +1027,9 @@ describe('useImageNodeSchema', () => {
       const { result, rerender } = renderHook(
         ({ modelId }) =>
           useImageNodeSchema({
+            nodeId: 'node-1',
             modelId,
             definition,
-            formState: { model: modelId },
-            setFormState: mockSetFormState,
             data,
           }),
         { initialProps: { modelId: 'owner/model-name' } }
@@ -1382,10 +1063,9 @@ describe('useImageNodeSchema', () => {
       const { result, rerender } = renderHook(
         ({ modelId, data }) =>
           useImageNodeSchema({
+            nodeId: 'node-1',
             modelId,
             definition,
-            formState: { model: modelId },
-            setFormState: mockSetFormState,
             data,
           }),
         { initialProps: { modelId: 'owner/first-model', data: dataRef } }
@@ -1415,15 +1095,13 @@ describe('useImageNodeSchema', () => {
       mockedFetchModelSchema.mockReturnValueOnce(fetchPromise as never);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result, unmount } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1456,10 +1134,9 @@ describe('useImageNodeSchema', () => {
       const { result, rerender } = renderHook(
         ({ modelId, data }) =>
           useImageNodeSchema({
+            nodeId: 'node-1',
             modelId,
             definition,
-            formState: { model: modelId },
-            setFormState: mockSetFormState,
             data,
           }),
         { initialProps: { modelId: 'owner/first-model', data: dataRef } }
@@ -1496,23 +1173,25 @@ describe('useImageNodeSchema', () => {
 
       mockedFetchModelSchema.mockResolvedValueOnce(mockSchema as never);
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
+      vi.mocked(emit).mockClear();
 
-      const dataObject: Record<string, unknown> = {};
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
 
       renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
-          data: dataObject,
+          data: {},
         })
       );
 
       await waitFor(() => {
-        expect(dataObject.test_default).toBe('test_value');
+        expect(emit).toHaveBeenCalledWith('nodeDataUpdated', {
+          nodeId: 'node-1',
+          updates: { test_default: 'test_value' },
+          history: false,
+        });
       });
     });
   });
@@ -1527,15 +1206,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce([]);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name:abc123' };
       const data: Record<string, unknown> = {};
 
       renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name:abc123',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1555,15 +1232,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
 
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1586,10 +1261,9 @@ describe('useImageNodeSchema', () => {
       const { rerender } = renderHook(
         ({ modelId }) =>
           useImageNodeSchema({
+            nodeId: 'node-1',
             modelId,
             definition,
-            formState: { model: modelId },
-            setFormState: mockSetFormState,
             data,
           }),
         { initialProps: { modelId: 'owner/model-1' } }
@@ -1614,15 +1288,14 @@ describe('useImageNodeSchema', () => {
       const data: Record<string, unknown> = {};
 
       const { result, rerender } = renderHook(
-        ({ formState }) =>
+        (props: { data: Record<string, unknown> }) =>
           useImageNodeSchema({
+            nodeId: 'node-1',
             modelId: 'owner/model-name',
             definition,
-            formState,
-            setFormState: mockSetFormState,
-            data,
+            data: props.data,
           }),
-        { initialProps: { formState: { model: 'owner/model-name' } as ImageFormState } }
+        { initialProps: { data } }
       );
 
       await waitFor(() => {
@@ -1631,23 +1304,21 @@ describe('useImageNodeSchema', () => {
 
       const firstActiveDefinition = result.current.activeDefinition;
 
-      // Re-render with different formState (should not affect activeDefinition)
-      rerender({ formState: { model: 'owner/model-name', prompt: 'test' } });
+      // Re-render with different node data (should not affect activeDefinition)
+      rerender({ data: { model: 'owner/model-name', prompt: 'test' } });
 
       expect(result.current.activeDefinition).toBe(firstActiveDefinition);
     });
 
     it('should handle undefined modelId', () => {
       const definition = createMockDefinition();
-      const formState: ImageFormState = { model: '' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: undefined as unknown as string,
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1663,15 +1334,13 @@ describe('useImageNodeSchema', () => {
       mockedBuildDynamicFieldsFromSchema.mockReturnValueOnce(mockFields);
 
       const definition = createMockDefinition({ fields: [] });
-      const formState: ImageFormState = { model: 'owner/model-name' };
       const data: Record<string, unknown> = {};
 
       const { result } = renderHook(() =>
         useImageNodeSchema({
+          nodeId: 'node-1',
           modelId: 'owner/model-name',
           definition,
-          formState,
-          setFormState: mockSetFormState,
           data,
         })
       );
@@ -1693,15 +1362,14 @@ describe('useImageNodeSchema', () => {
       const data: Record<string, unknown> = {};
 
       const { result, rerender } = renderHook(
-        ({ formState }) =>
+        (props: { data: Record<string, unknown> }) =>
           useImageNodeSchema({
+            nodeId: 'node-1',
             modelId: 'owner/model-name',
             definition,
-            formState,
-            setFormState: mockSetFormState,
-            data,
+            data: props.data,
           }),
-        { initialProps: { formState: { model: 'owner/model-name' } as ImageFormState } }
+        { initialProps: { data } }
       );
 
       await waitFor(() => {
@@ -1710,8 +1378,8 @@ describe('useImageNodeSchema', () => {
 
       const firstRefreshSchema = result.current.refreshSchema;
 
-      // Re-render with different formState
-      rerender({ formState: { model: 'owner/model-name', prompt: 'updated' } });
+      // Re-render with different node data
+      rerender({ data: { model: 'owner/model-name', prompt: 'updated' } });
 
       // refreshSchema should be the same reference (useCallback with modelId dep)
       expect(result.current.refreshSchema).toBe(firstRefreshSchema);
@@ -1728,10 +1396,9 @@ describe('useImageNodeSchema', () => {
       const { result, rerender } = renderHook(
         ({ modelId }) =>
           useImageNodeSchema({
+            nodeId: 'node-1',
             modelId,
             definition,
-            formState: { model: modelId },
-            setFormState: mockSetFormState,
             data,
           }),
         { initialProps: { modelId: 'owner/model-1' } }
