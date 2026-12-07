@@ -54,6 +54,25 @@ export interface TemplateEdge {
 
 export type TemplateCategory = 'beginner' | 'intermediate' | 'advanced';
 
+/**
+ * Something the person fills in before a template is placed on the canvas
+ * (a brief, a product photo...). The value is written to one field of one
+ * node, so the rest of the graph can stay untouched.
+ */
+export interface TemplateInput {
+  id: string;
+  label: string;
+  /** `image` and `video` are one picked file, `images` several. */
+  type: 'text' | 'textarea' | 'image' | 'images' | 'video';
+  nodeId: string;
+  /** The key of the node's data that receives the value. */
+  field: string;
+  placeholder?: string;
+  help?: string;
+}
+
+export type TemplateInputValues = Record<string, string | string[] | undefined>;
+
 export interface WorkflowTemplate {
   id: string;
   name: string;
@@ -62,6 +81,7 @@ export interface WorkflowTemplate {
   category: TemplateCategory;
   nodes: TemplateNode[];
   edges: TemplateEdge[];
+  inputs?: TemplateInput[];
 }
 
 export interface AppliedTemplate {
@@ -69,7 +89,954 @@ export interface AppliedTemplate {
   edges: TemplateEdge[];
 }
 
+/** A template edge; ids are derived so they cannot collide. */
+const link = (
+  source: string,
+  sourceHandle: string,
+  target: string,
+  targetHandle: string
+): TemplateEdge => ({
+  id: `e-${source}-${target}-${targetHandle}`,
+  source,
+  sourceHandle,
+  target,
+  targetHandle,
+});
+
+/*
+ * Models the pipelines use, checked against each model's published input
+ * schema (December 2026). Prices are Replicate's list prices at that time.
+ */
+/** Google Nano Banana 2.1: edits and generates from up to 14 images, about $0.03 an image. */
+const EDIT_MODEL = 'google/nano-banana-2.1';
+/** Pruna P-Image: sub-second text to image, about half a cent an image. */
+const FAST_IMAGE_MODEL = 'prunaai/p-image';
+/** Pruna P-Image Upscale: up to 128 MP, about half a cent an image. */
+const UPSCALE_MODEL = 'prunaai/p-image-upscale';
+/** Seedance 2.0 Fast: start and end frames, sound generated with the picture. */
+const FRAME_VIDEO_MODEL = 'bytedance/seedance-2.0-fast';
+/** Kling 4.0 Flash: a start frame plus reference images, or a clip to restyle. */
+const REFERENCE_VIDEO_MODEL = 'kwaivgi/kling-v4-flash';
+/** Pruna P-Video: has a draft mode at half a cent a second, for rough cuts. */
+const DRAFT_VIDEO_MODEL = 'prunaai/p-video';
+/** Pruna P-Video Avatar: a portrait and a voice track become a talking video. */
+const AVATAR_MODEL = 'prunaai/p-video-avatar';
+/** Pruna P-Video Animate: a picture takes on the motion of a video. */
+const MOTION_MODEL = 'prunaai/p-video-animate';
+/** Gemini 3.8 Flash TTS: delivery direction and two-speaker dialogue. */
+const SPEECH_MODEL = 'google/gemini-3.8-flash-tts';
+/** Lyria 3.5: full songs from a prompt, or from pictures. */
+const MUSIC_MODEL = 'google/lyria-3.5';
+
+/**
+ * Pipelines: templates built from named inputs, lists, elements and the local
+ * media tools. They come first in each category.
+ */
+const pipelineTemplates: WorkflowTemplate[] = [
+  {
+    id: 'image-edit-chain',
+    name: 'Image Edit Chain',
+    description:
+      'Start from your own photo and apply edits one after another, then upscale. Change any step and only the steps after it run again.',
+    icon: 'magic',
+    category: 'beginner',
+    inputs: [
+      {
+        id: 'photo',
+        label: 'Your photo',
+        type: 'image',
+        nodeId: 'media-source',
+        field: 'mediaPath',
+      },
+      {
+        id: 'edit-1',
+        label: 'First edit',
+        type: 'textarea',
+        nodeId: 'image-edit-1',
+        field: 'prompt',
+      },
+      {
+        id: 'edit-2',
+        label: 'Second edit',
+        type: 'textarea',
+        nodeId: 'image-edit-2',
+        field: 'prompt',
+      },
+    ],
+    nodes: [
+      {
+        id: 'media-source',
+        type: 'media',
+        position: { x: 100, y: 200 },
+        style: { width: 300, height: 300 },
+        data: { mediaPath: '', mediaType: 'image' },
+      },
+      {
+        id: 'image-edit-1',
+        type: 'image',
+        position: { x: 500, y: 200 },
+        style: { width: 320, height: 320 },
+        data: {
+          model: EDIT_MODEL,
+          prompt:
+            'Replace the background with a clean sunlit studio backdrop. Keep the subject exactly as it is.',
+        },
+      },
+      {
+        id: 'image-edit-2',
+        type: 'image',
+        position: { x: 920, y: 200 },
+        style: { width: 320, height: 320 },
+        data: {
+          model: EDIT_MODEL,
+          prompt: 'Add soft golden-hour rim light and a gentle film grain. Change nothing else.',
+        },
+      },
+      {
+        id: 'upscaler-final',
+        type: 'upscaler',
+        position: { x: 1340, y: 200 },
+        data: { model: UPSCALE_MODEL },
+      },
+    ],
+    edges: [
+      link('media-source', 'out', 'image-edit-1', 'in'),
+      link('image-edit-1', 'out', 'image-edit-2', 'in'),
+      link('image-edit-2', 'out', 'upscaler-final', 'in'),
+    ],
+  },
+  {
+    id: 'photo-to-music-video',
+    name: 'Photo to Music Video',
+    description:
+      'One photo becomes a song and a moving shot. The music model listens to the picture itself, the video model brings it to life, and the two are put together.',
+    icon: 'music',
+    category: 'beginner',
+    inputs: [
+      {
+        id: 'photo',
+        label: 'Your photo',
+        type: 'image',
+        nodeId: 'media-photo',
+        field: 'mediaPath',
+      },
+      {
+        id: 'song',
+        label: 'What kind of song?',
+        type: 'textarea',
+        nodeId: 'audio-song',
+        field: 'prompt',
+      },
+      {
+        id: 'motion',
+        label: 'How should the picture move?',
+        type: 'textarea',
+        nodeId: 'video-motion',
+        field: 'prompt',
+      },
+    ],
+    nodes: [
+      {
+        id: 'media-photo',
+        type: 'media',
+        position: { x: 100, y: 240 },
+        style: { width: 300, height: 300 },
+        data: { mediaPath: '', mediaType: 'image' },
+      },
+      {
+        id: 'video-motion',
+        type: 'video',
+        position: { x: 500, y: 80 },
+        style: { width: 360, height: 300 },
+        data: {
+          model: REFERENCE_VIDEO_MODEL,
+          prompt:
+            'The scene comes gently alive: light shifts, hair and fabric move in a soft breeze, slow cinematic push-in',
+          duration: 10,
+        },
+      },
+      {
+        id: 'audio-song',
+        type: 'audio',
+        position: { x: 500, y: 480 },
+        style: { width: 320, height: 200 },
+        data: {
+          model: MUSIC_MODEL,
+          prompt:
+            'A short, warm indie-folk song inspired by this picture, with soft vocals and acoustic guitar',
+        },
+      },
+      {
+        id: 'add-song',
+        type: 'add-audio',
+        position: { x: 960, y: 260 },
+        style: { width: 260, height: 220 },
+        data: { mode: 'replace' },
+      },
+    ],
+    edges: [
+      link('media-photo', 'out', 'video-motion', 'start-frame'),
+      link('media-photo', 'out', 'audio-song', 'in'),
+      link('video-motion', 'video-out', 'add-song', 'in'),
+      link('audio-song', 'out', 'add-song', 'audio-in'),
+    ],
+  },
+  {
+    id: 'two-voice-podcast',
+    name: 'Two-Voice Podcast',
+    description:
+      'A topic becomes a short conversation between two hosts, spoken by two different voices in one take, with cover art for the episode.',
+    icon: 'microphone',
+    category: 'beginner',
+    inputs: [
+      {
+        id: 'topic',
+        label: 'What is the episode about?',
+        type: 'textarea',
+        nodeId: 'chip-topic',
+        field: 'content',
+      },
+    ],
+    nodes: [
+      {
+        id: 'chip-topic',
+        type: 'chip',
+        position: { x: 100, y: 240 },
+        style: { width: 280, height: 120 },
+        data: { chipId: 'TOPIC', content: 'why octopuses are so clever' },
+      },
+      {
+        id: 'text-dialogue',
+        type: 'text',
+        position: { x: 480, y: 60 },
+        style: { width: 340, height: 300 },
+        data: {
+          prompt:
+            'Write a lively 10-line podcast conversation about __TOPIC__ between two hosts, Ava and Leo. Every line starts with "Ava:" or "Leo:" followed by what they say. Output only those lines: no title, no stage directions, no blank lines.',
+        },
+      },
+      {
+        id: 'audio-dialogue',
+        type: 'audio',
+        position: { x: 920, y: 80 },
+        style: { width: 320, height: 200 },
+        data: {
+          model: SPEECH_MODEL,
+          prompt: '',
+          voice: 'Kore',
+          second_voice: 'Puck',
+          style: 'relaxed and curious, like two friends talking, with natural laughs',
+        },
+      },
+      {
+        id: 'image-cover',
+        type: 'image',
+        position: { x: 480, y: 480 },
+        style: { width: 320, height: 320 },
+        data: {
+          model: EDIT_MODEL,
+          prompt:
+            'Podcast cover art for an episode about __TOPIC__. Bold, readable title text, flat graphic illustration, two bright colours',
+          aspect_ratio: '1:1',
+        },
+      },
+    ],
+    edges: [
+      link('chip-topic', 'out', 'text-dialogue', 'in'),
+      link('text-dialogue', 'out', 'audio-dialogue', 'in'),
+      link('chip-topic', 'out', 'image-cover', 'in'),
+    ],
+  },
+  {
+    id: 'talking-head',
+    name: 'Talking Head',
+    description:
+      'A topic becomes a script, the script is read with direction, and a generated presenter speaks it with lip-sync.',
+    icon: 'comment',
+    category: 'intermediate',
+    inputs: [
+      {
+        id: 'topic',
+        label: 'What should the presenter talk about?',
+        type: 'textarea',
+        nodeId: 'chip-topic',
+        field: 'content',
+      },
+      {
+        id: 'presenter',
+        label: 'What does the presenter look like?',
+        type: 'textarea',
+        nodeId: 'image-portrait',
+        field: 'prompt',
+      },
+    ],
+    nodes: [
+      {
+        id: 'chip-topic',
+        type: 'chip',
+        position: { x: 100, y: 120 },
+        style: { width: 280, height: 120 },
+        data: { chipId: 'TOPIC', content: 'why a short walk after lunch helps you focus' },
+      },
+      {
+        id: 'text-script',
+        type: 'text',
+        position: { x: 480, y: 80 },
+        style: { width: 320, height: 260 },
+        data: {
+          prompt:
+            'Write a spoken script of about 45 words on this topic: __TOPIC__. Friendly and direct, as said to camera. Output only the words to be spoken: no title, no stage directions, no quotation marks.',
+        },
+      },
+      {
+        id: 'audio-voice',
+        type: 'audio',
+        position: { x: 900, y: 80 },
+        style: { width: 320, height: 200 },
+        data: {
+          model: SPEECH_MODEL,
+          prompt: '',
+          voice: 'Kore',
+          style: 'warm and upbeat, speaking to camera',
+        },
+      },
+      {
+        id: 'image-portrait',
+        type: 'image',
+        position: { x: 480, y: 420 },
+        style: { width: 320, height: 427 },
+        data: {
+          model: EDIT_MODEL,
+          prompt:
+            'Front-facing portrait of a friendly presenter in a bright studio, looking straight at the camera, mouth closed, head and shoulders, soft key light, photo',
+          aspect_ratio: '3:4',
+        },
+      },
+      {
+        id: 'video-talk',
+        type: 'video',
+        position: { x: 1320, y: 240 },
+        style: { width: 360, height: 420 },
+        data: {
+          model: AVATAR_MODEL,
+          prompt: 'The presenter talks to camera with small natural head movements and gestures.',
+        },
+      },
+    ],
+    edges: [
+      link('chip-topic', 'out', 'text-script', 'in'),
+      link('text-script', 'out', 'audio-voice', 'in'),
+      link('image-portrait', 'out', 'video-talk', 'start-frame'),
+      link('audio-voice', 'out', 'video-talk', 'audio-in'),
+    ],
+  },
+  {
+    id: 'motion-transfer',
+    name: 'Motion Transfer',
+    description:
+      'Film yourself, describe a character, and the character performs your moves and expressions, keeping the sound of your clip.',
+    icon: 'running',
+    category: 'intermediate',
+    inputs: [
+      {
+        id: 'performance',
+        label: 'Your performance (a short video)',
+        type: 'video',
+        nodeId: 'media-performance',
+        field: 'mediaPath',
+        help: 'A few seconds of one person moving or talking, filmed straight on',
+      },
+      {
+        id: 'character',
+        label: 'Who should perform it?',
+        type: 'textarea',
+        nodeId: 'image-character',
+        field: 'prompt',
+      },
+    ],
+    nodes: [
+      {
+        id: 'media-performance',
+        type: 'media',
+        position: { x: 100, y: 80 },
+        style: { width: 300, height: 300 },
+        data: { mediaPath: '', mediaType: 'video' },
+      },
+      {
+        id: 'image-character',
+        type: 'image',
+        position: { x: 100, y: 480 },
+        style: { width: 300, height: 400 },
+        data: {
+          model: EDIT_MODEL,
+          prompt:
+            'Full-body character: a friendly fox astronaut in a white space suit, standing and facing the camera, plain light background, 3D animated film style',
+          aspect_ratio: '3:4',
+        },
+      },
+      {
+        id: 'video-performance',
+        type: 'video',
+        position: { x: 560, y: 260 },
+        style: { width: 360, height: 420 },
+        data: { model: MOTION_MODEL, prompt: '' },
+      },
+    ],
+    edges: [
+      link('media-performance', 'out', 'video-performance', 'in'),
+      link('image-character', 'out', 'video-performance', 'start-frame'),
+    ],
+  },
+  {
+    id: 'one-clip-many-looks',
+    name: 'One Clip, Many Looks',
+    description:
+      'Your clip is restyled once for every look in a list, keeping its motion and timing, and the versions are joined into one reel to compare.',
+    icon: 'palette',
+    category: 'intermediate',
+    inputs: [
+      {
+        id: 'clip',
+        label: 'Your clip (3 to 20 seconds)',
+        type: 'video',
+        nodeId: 'media-clip',
+        field: 'mediaPath',
+      },
+      {
+        id: 'looks',
+        label: 'Looks, one per line',
+        type: 'textarea',
+        nodeId: 'list-looks',
+        field: 'items',
+      },
+    ],
+    nodes: [
+      {
+        id: 'media-clip',
+        type: 'media',
+        position: { x: 100, y: 80 },
+        style: { width: 300, height: 300 },
+        data: { mediaPath: '', mediaType: 'video' },
+      },
+      {
+        id: 'list-looks',
+        type: 'list',
+        position: { x: 100, y: 480 },
+        style: { width: 320, height: 240 },
+        data: {
+          items:
+            'a claymation stop-motion film\na hand-painted watercolour animation\na 1970s 16mm film with warm grain',
+          mode: 'lines',
+          maxItems: 4,
+          template:
+            'Restyle @video_1 as {item}. Keep the motion, framing and timing exactly the same.',
+        },
+      },
+      {
+        id: 'video-restyle',
+        type: 'video',
+        position: { x: 560, y: 240 },
+        style: { width: 360, height: 300 },
+        data: { model: REFERENCE_VIDEO_MODEL, prompt: '' },
+      },
+      {
+        id: 'join-reel',
+        type: 'join-clips',
+        position: { x: 1020, y: 280 },
+        style: { width: 260, height: 220 },
+        data: { filename: 'looks-reel.mp4' },
+      },
+    ],
+    edges: [
+      link('media-clip', 'out', 'video-restyle', 'in'),
+      link('list-looks', 'out', 'video-restyle', 'in'),
+      link('video-restyle', 'video-out', 'join-reel', 'in'),
+    ],
+  },
+  {
+    id: 'product-ad',
+    name: 'Product Ad',
+    description:
+      'One product element keeps the product consistent in the stills and in the motion. Each shot is animated, the clips are joined, and a directed voiceover and music bed are added.',
+    icon: 'star',
+    category: 'intermediate',
+    inputs: [
+      {
+        id: 'product',
+        label: 'Describe the product',
+        type: 'textarea',
+        nodeId: 'element-product',
+        field: 'description',
+      },
+      {
+        id: 'photos',
+        label: 'Product photos (optional)',
+        type: 'images',
+        nodeId: 'element-product',
+        field: 'images',
+        help: 'Sent to the image and video models as references, so the real product appears in every shot',
+      },
+      {
+        id: 'voiceover',
+        label: 'Voiceover line',
+        type: 'textarea',
+        nodeId: 'audio-voice',
+        field: 'prompt',
+      },
+    ],
+    nodes: [
+      {
+        id: 'element-product',
+        type: 'element',
+        position: { x: 100, y: 300 },
+        style: { width: 280, height: 260 },
+        data: {
+          name: 'Product',
+          description: 'a matte black insulated water bottle with a bamboo cap',
+          images: [],
+        },
+      },
+      {
+        id: 'image-hero',
+        type: 'image',
+        position: { x: 480, y: 80 },
+        style: { width: 360, height: 203 },
+        data: {
+          model: EDIT_MODEL,
+          prompt:
+            'Studio hero shot of @Product standing on wet slate, soft top light, shallow depth of field, premium commercial photography',
+          aspect_ratio: '16:9',
+        },
+      },
+      {
+        id: 'image-lifestyle',
+        type: 'image',
+        position: { x: 480, y: 480 },
+        style: { width: 360, height: 203 },
+        data: {
+          model: EDIT_MODEL,
+          prompt:
+            '@Product held by a hiker on a mountain trail at sunrise, natural light, lifestyle photography',
+          aspect_ratio: '16:9',
+        },
+      },
+      {
+        id: 'video-hero',
+        type: 'video',
+        position: { x: 940, y: 80 },
+        style: { width: 360, height: 300 },
+        data: {
+          model: REFERENCE_VIDEO_MODEL,
+          prompt: 'Slow push-in on @Product, droplets catching the light, subtle camera drift',
+          aspect_ratio: '16:9',
+        },
+      },
+      {
+        id: 'video-lifestyle',
+        type: 'video',
+        position: { x: 940, y: 480 },
+        style: { width: 360, height: 300 },
+        data: {
+          model: REFERENCE_VIDEO_MODEL,
+          prompt: 'The hiker lifts @Product and drinks, morning mist drifting, handheld feel',
+          aspect_ratio: '16:9',
+        },
+      },
+      {
+        id: 'join-shots',
+        type: 'join-clips',
+        position: { x: 1400, y: 300 },
+        style: { width: 260, height: 220 },
+        data: {},
+      },
+      {
+        id: 'audio-voice',
+        type: 'audio',
+        position: { x: 1400, y: 620 },
+        style: { width: 300, height: 180 },
+        data: {
+          model: SPEECH_MODEL,
+          prompt: 'Built for the long way round. Cold all day, yours for years.',
+          voice: 'Charon',
+          style: 'calm, low and confident, like a premium outdoor brand',
+        },
+      },
+      {
+        id: 'add-voice',
+        type: 'add-audio',
+        position: { x: 1760, y: 300 },
+        style: { width: 260, height: 220 },
+        data: { mode: 'replace' },
+      },
+      {
+        id: 'audio-music',
+        type: 'audio',
+        position: { x: 1760, y: 620 },
+        style: { width: 300, height: 180 },
+        data: {
+          model: MUSIC_MODEL,
+          prompt:
+            'Instrumental only, no vocals. Uplifting minimal electronic bed, warm pads, light percussion, 100 bpm',
+        },
+      },
+      {
+        id: 'add-music',
+        type: 'add-audio',
+        position: { x: 2120, y: 300 },
+        style: { width: 260, height: 220 },
+        data: { mode: 'mix' },
+      },
+    ],
+    edges: [
+      link('element-product', 'out', 'image-hero', 'reference'),
+      link('element-product', 'out', 'image-lifestyle', 'reference'),
+      link('image-hero', 'out', 'video-hero', 'start-frame'),
+      link('image-lifestyle', 'out', 'video-lifestyle', 'start-frame'),
+      // The video model takes the product photos too, so the product holds up in motion.
+      link('element-product', 'out', 'video-hero', 'reference'),
+      link('element-product', 'out', 'video-lifestyle', 'reference'),
+      link('video-hero', 'video-out', 'join-shots', 'in'),
+      link('video-lifestyle', 'video-out', 'join-shots', 'in'),
+      link('join-shots', 'out', 'add-voice', 'in'),
+      link('audio-voice', 'out', 'add-voice', 'audio-in'),
+      link('add-voice', 'out', 'add-music', 'in'),
+      link('audio-music', 'out', 'add-music', 'audio-in'),
+    ],
+  },
+  {
+    id: 'long-video-extension',
+    name: 'Long Video by Extension',
+    description:
+      'Three clips that play as one take, with sound: each clip starts on the last frame of the one before, and the clips are joined at the end.',
+    icon: 'film',
+    category: 'advanced',
+    inputs: [
+      {
+        id: 'opening',
+        label: 'Opening image',
+        type: 'textarea',
+        nodeId: 'image-start',
+        field: 'prompt',
+      },
+      { id: 'shot-1', label: 'First move', type: 'textarea', nodeId: 'video-1', field: 'prompt' },
+      { id: 'shot-2', label: 'Then', type: 'textarea', nodeId: 'video-2', field: 'prompt' },
+      { id: 'shot-3', label: 'Finally', type: 'textarea', nodeId: 'video-3', field: 'prompt' },
+    ],
+    nodes: [
+      {
+        id: 'image-start',
+        type: 'image',
+        position: { x: 100, y: 120 },
+        style: { width: 360, height: 203 },
+        data: {
+          model: EDIT_MODEL,
+          prompt:
+            'A lone lighthouse on a rocky coast at dusk, cinematic wide shot, heavy clouds, film still',
+          aspect_ratio: '16:9',
+        },
+      },
+      {
+        id: 'video-1',
+        type: 'video',
+        position: { x: 560, y: 80 },
+        style: { width: 360, height: 300 },
+        data: {
+          model: FRAME_VIDEO_MODEL,
+          prompt:
+            'Slow aerial approach toward the lighthouse as its lamp turns on, waves crashing below',
+          aspect_ratio: '16:9',
+        },
+      },
+      {
+        id: 'frame-1',
+        type: 'extract-frame',
+        position: { x: 1020, y: 120 },
+        style: { width: 260, height: 220 },
+        data: { position: 'last' },
+      },
+      {
+        id: 'video-2',
+        type: 'video',
+        position: { x: 1380, y: 80 },
+        style: { width: 360, height: 300 },
+        data: {
+          model: FRAME_VIDEO_MODEL,
+          prompt: 'The camera continues past the lighthouse and out over the dark sea, wind rising',
+          aspect_ratio: '16:9',
+        },
+      },
+      {
+        id: 'frame-2',
+        type: 'extract-frame',
+        position: { x: 1840, y: 120 },
+        style: { width: 260, height: 220 },
+        data: { position: 'last' },
+      },
+      {
+        id: 'video-3',
+        type: 'video',
+        position: { x: 2200, y: 80 },
+        style: { width: 360, height: 300 },
+        data: {
+          model: FRAME_VIDEO_MODEL,
+          prompt:
+            'The camera rises into the clouds as lightning flickers on the horizon, distant thunder',
+          aspect_ratio: '16:9',
+        },
+      },
+      {
+        id: 'join-all',
+        type: 'join-clips',
+        position: { x: 2660, y: 480 },
+        style: { width: 300, height: 240 },
+        data: {},
+      },
+    ],
+    edges: [
+      link('image-start', 'out', 'video-1', 'start-frame'),
+      link('video-1', 'video-out', 'frame-1', 'in'),
+      link('frame-1', 'out', 'video-2', 'start-frame'),
+      link('video-2', 'video-out', 'frame-2', 'in'),
+      link('frame-2', 'out', 'video-3', 'start-frame'),
+      link('video-1', 'video-out', 'join-all', 'in'),
+      link('video-2', 'video-out', 'join-all', 'in'),
+      link('video-3', 'video-out', 'join-all', 'in'),
+    ],
+  },
+  {
+    id: 'brief-to-animatic',
+    name: 'Brief to Animatic',
+    description:
+      'A one-line brief becomes a shot list. Every shot gets a frame and a draft clip for a few cents, the clips are joined in order, and a song is laid under the cut. Turn Draft off on the video node for a finished cut.',
+    icon: 'video',
+    category: 'advanced',
+    inputs: [
+      {
+        id: 'brief',
+        label: 'Brief',
+        type: 'textarea',
+        nodeId: 'chip-brief',
+        field: 'content',
+      },
+      {
+        id: 'music',
+        label: 'Music',
+        type: 'text',
+        nodeId: 'audio-music',
+        field: 'prompt',
+      },
+    ],
+    nodes: [
+      {
+        id: 'chip-brief',
+        type: 'chip',
+        position: { x: 100, y: 200 },
+        style: { width: 280, height: 140 },
+        data: {
+          chipId: 'BRIEF',
+          content: 'A 20-second spot for a neighbourhood bakery opening at dawn',
+        },
+      },
+      {
+        id: 'text-shots',
+        type: 'text',
+        position: { x: 480, y: 140 },
+        style: { width: 340, height: 300 },
+        data: {
+          prompt:
+            'Break this brief into 4 shots: __BRIEF__\n\nReturn ONLY a JSON array of 4 strings. Each string describes one shot as a single image: subject, action, framing and lighting, in one sentence.',
+          systemPrompt: 'You are a storyboard artist. You answer with valid JSON and nothing else.',
+        },
+      },
+      {
+        id: 'list-shots',
+        type: 'list',
+        position: { x: 920, y: 160 },
+        style: { width: 300, height: 260 },
+        data: {
+          items: '',
+          mode: 'auto',
+          maxItems: 4,
+          template: '{item}. Cinematic film still, warm colour grade',
+        },
+      },
+      {
+        id: 'image-frames',
+        type: 'image',
+        position: { x: 1320, y: 60 },
+        style: { width: 360, height: 203 },
+        data: { model: FAST_IMAGE_MODEL, prompt: '', aspect_ratio: '16:9' },
+      },
+      {
+        id: 'video-shots',
+        type: 'video',
+        position: { x: 1780, y: 160 },
+        style: { width: 360, height: 300 },
+        data: {
+          model: DRAFT_VIDEO_MODEL,
+          prompt: '',
+          aspect_ratio: '16:9',
+          draft: true,
+        },
+      },
+      {
+        id: 'join-cut',
+        type: 'join-clips',
+        position: { x: 2240, y: 200 },
+        style: { width: 260, height: 220 },
+        data: {},
+      },
+      {
+        id: 'audio-music',
+        type: 'audio',
+        position: { x: 2240, y: 520 },
+        style: { width: 300, height: 180 },
+        data: {
+          model: MUSIC_MODEL,
+          prompt: 'Instrumental only, no vocals. Gentle acoustic morning theme, warm and hopeful',
+        },
+      },
+      {
+        id: 'add-music',
+        type: 'add-audio',
+        position: { x: 2600, y: 200 },
+        style: { width: 260, height: 220 },
+        data: { mode: 'replace' },
+      },
+    ],
+    edges: [
+      link('chip-brief', 'out', 'text-shots', 'in'),
+      link('text-shots', 'out', 'list-shots', 'in'),
+      link('list-shots', 'out', 'image-frames', 'in'),
+      link('list-shots', 'out', 'video-shots', 'in'),
+      link('image-frames', 'out', 'video-shots', 'start-frame'),
+      link('video-shots', 'video-out', 'join-cut', 'in'),
+      link('join-cut', 'out', 'add-music', 'in'),
+      link('audio-music', 'out', 'add-music', 'audio-in'),
+    ],
+  },
+  {
+    id: 'consistent-character-short',
+    name: 'Consistent Character Short',
+    description:
+      'One character element drives every scene in a list, so the same person appears in each frame and in the motion. The frames are animated and joined into a short.',
+    icon: 'robot',
+    category: 'advanced',
+    inputs: [
+      {
+        id: 'name',
+        label: 'Character name',
+        type: 'text',
+        nodeId: 'element-character',
+        field: 'name',
+        help: 'Scenes refer to the character as @Name',
+      },
+      {
+        id: 'look',
+        label: 'What the character looks like',
+        type: 'textarea',
+        nodeId: 'element-character',
+        field: 'description',
+      },
+      {
+        id: 'photos',
+        label: 'Reference photos (optional)',
+        type: 'images',
+        nodeId: 'element-character',
+        field: 'images',
+      },
+      {
+        id: 'scenes',
+        label: 'Scenes, one per line',
+        type: 'textarea',
+        nodeId: 'list-scenes',
+        field: 'items',
+      },
+    ],
+    nodes: [
+      {
+        id: 'element-character',
+        type: 'element',
+        position: { x: 100, y: 420 },
+        style: { width: 280, height: 260 },
+        data: {
+          name: 'Mara',
+          description: 'a young woman with short silver hair, round glasses and a yellow raincoat',
+          images: [],
+        },
+      },
+      {
+        id: 'list-scenes',
+        type: 'list',
+        position: { x: 100, y: 80 },
+        style: { width: 320, height: 260 },
+        data: {
+          items:
+            '@Mara waits at a rainy bus stop at night, neon reflections on the wet street\n@Mara rides an empty night bus, looking out of the window\n@Mara steps off into a quiet street as the rain stops, first light of dawn',
+          mode: 'lines',
+          maxItems: 6,
+          template: '{item}. Cinematic film still, 35mm',
+        },
+      },
+      {
+        id: 'image-scenes',
+        type: 'image',
+        position: { x: 540, y: 240 },
+        style: { width: 360, height: 203 },
+        data: { model: EDIT_MODEL, prompt: '', aspect_ratio: '16:9' },
+      },
+      {
+        id: 'video-scenes',
+        type: 'video',
+        position: { x: 1000, y: 200 },
+        style: { width: 360, height: 300 },
+        data: { model: REFERENCE_VIDEO_MODEL, prompt: '', aspect_ratio: '16:9' },
+      },
+      {
+        id: 'join-short',
+        type: 'join-clips',
+        position: { x: 1460, y: 240 },
+        style: { width: 300, height: 240 },
+        data: {},
+      },
+    ],
+    edges: [
+      link('list-scenes', 'out', 'image-scenes', 'in'),
+      link('element-character', 'out', 'image-scenes', 'reference'),
+      link('list-scenes', 'out', 'video-scenes', 'in'),
+      // The video model takes the character's photos as well as the frame.
+      link('element-character', 'out', 'video-scenes', 'reference'),
+      link('image-scenes', 'out', 'video-scenes', 'start-frame'),
+      link('video-scenes', 'video-out', 'join-short', 'in'),
+    ],
+  },
+];
+
+/** Number each node by how far it is from the start of the graph (1 = no inputs). */
+const withExecutionOrder = (template: WorkflowTemplate): WorkflowTemplate => {
+  const depth = new Map<string, number>();
+  const depthOf = (nodeId: string, trail: Set<string>): number => {
+    const known = depth.get(nodeId);
+    if (known !== undefined) return known;
+    if (trail.has(nodeId)) return 1;
+    const upstream = template.edges.filter((edge) => edge.target === nodeId);
+    const next = new Set(trail).add(nodeId);
+    const value = 1 + Math.max(0, ...upstream.map((edge) => depthOf(edge.source, next)));
+    depth.set(nodeId, value);
+    return value;
+  };
+  return {
+    ...template,
+    nodes: template.nodes.map((node) => ({
+      ...node,
+      data: { ...node.data, executionOrder: depthOf(node.id, new Set()) },
+    })),
+  };
+};
+
 export const workflowTemplates: WorkflowTemplate[] = [
+  ...pipelineTemplates.map(withExecutionOrder),
+
   // ============ BEGINNER TEMPLATES ============
   // Simple workflows - standalone nodes with their own prompts, or simple LLM->Image chains
 
@@ -111,7 +1078,7 @@ export const workflowTemplates: WorkflowTemplate[] = [
       {
         id: 'image-2',
         type: 'image',
-        position: { x: 500, y: 550 },
+        position: { x: 500, y: 650 },
         style: { width: 320, height: 320 },
         data: {
           prompt:
@@ -134,7 +1101,7 @@ export const workflowTemplates: WorkflowTemplate[] = [
       {
         id: 'upscaler-2',
         type: 'upscaler',
-        position: { x: 950, y: 550 },
+        position: { x: 950, y: 650 },
         data: {
           scale: 4,
           executionOrder: 3,
@@ -1179,6 +2146,13 @@ export const validateTemplates = (): string[] => {
       }
     });
 
+    // Inputs must point at a node of the template
+    (template.inputs || []).forEach((input) => {
+      if (!nodeIds.includes(input.nodeId)) {
+        issues.push(`${template.id}: input "${input.id}" references missing node ${input.nodeId}`);
+      }
+    });
+
     // Check for missing required fields
     if (!template.name) issues.push(`${template.id}: missing name`);
     if (!template.description) issues.push(`${template.id}: missing description`);
@@ -1241,11 +2215,57 @@ const calculateNodeSizeFromAspectRatio = (
  * Apply a template to the workflow
  * This function creates the nodes and edges from a template
  */
+/** The node data each filled-in template input stands for, by node id. */
+export const resolveTemplateInputs = (
+  template: WorkflowTemplate,
+  values: TemplateInputValues = {}
+): Record<string, Record<string, unknown>> => {
+  const patches: Record<string, Record<string, unknown>> = {};
+  (template.inputs || []).forEach((input) => {
+    const value = values[input.id];
+    // An input left empty keeps the template's own example.
+    const isEmpty =
+      value === undefined ||
+      (typeof value === 'string' && value.trim() === '') ||
+      (Array.isArray(value) && value.length === 0);
+    if (isEmpty) return;
+    if (input.type === 'images' && !Array.isArray(value)) return;
+    if (input.type !== 'images' && typeof value !== 'string') return;
+    patches[input.nodeId] = { ...(patches[input.nodeId] || {}), [input.field]: value };
+  });
+  return patches;
+};
+
 export const applyTemplate = (
   template: WorkflowTemplate | undefined | null,
-  handleRemoveNode: (id: string) => void
+  handleRemoveNode: (id: string) => void,
+  inputValues: TemplateInputValues = {}
 ): AppliedTemplate => {
   if (!template) return { nodes: [], edges: [] };
+
+  const inputPatches = resolveTemplateInputs(template, inputValues);
+
+  // Renaming an element renames its @mentions in the template's example text.
+  const renames: Array<{ pattern: RegExp; to: string }> = [];
+  template.nodes.forEach((node) => {
+    const from = typeof node.data?.name === 'string' ? node.data.name.trim() : '';
+    const next = inputPatches[node.id]?.name;
+    const to = typeof next === 'string' ? next.trim() : '';
+    if (node.type !== 'element' || !from || !to || from === to) return;
+    const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    renames.push({ pattern: new RegExp(`@${escaped}(?![\\w-])`, 'g'), to });
+  });
+  const renameMentions = (data: Record<string, unknown>): Record<string, unknown> => {
+    if (renames.length === 0) return data;
+    const renamed: Record<string, unknown> = {};
+    Object.entries(data).forEach(([key, value]) => {
+      renamed[key] =
+        typeof value === 'string'
+          ? renames.reduce((text, { pattern, to }) => text.replace(pattern, () => `@${to}`), value)
+          : value;
+    });
+    return renamed;
+  };
 
   const templateNodeStyle: TemplateNodeStyle = { width: 360, height: 300 };
 
@@ -1270,7 +2290,8 @@ export const applyTemplate = (
       ...node,
       style: nodeStyle,
       data: {
-        ...node.data,
+        ...renameMentions(node.data || {}),
+        ...(inputPatches[node.id] || {}),
         onRemove: handleRemoveNode,
       },
     };

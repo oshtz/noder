@@ -5,7 +5,7 @@
 import { renderHook } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useExecutionProgress, useExecutionStore } from './useExecutionStore';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 
 describe('useExecutionStore', () => {
   beforeEach(() => {
@@ -161,12 +161,22 @@ describe('useExecutionStore', () => {
       expect(useExecutionStore.getState().failedNodes[0].error).toBe('String error');
     });
 
-    it('should not add duplicate failed nodes', () => {
-      useExecutionStore.getState().addFailedNode('node-1', 'Error 1', mockNode);
-      useExecutionStore.getState().addFailedNode('node-1', 'Error 2', mockNode);
+    it('keeps one entry per node, with its latest error', () => {
+      // First run: no key. Second run: the key is there, but the model rejects an input.
+      useExecutionStore.getState().addFailedNode('node-1', 'API key not configured', mockNode);
+      useExecutionStore.getState().addFailedNode('node-1', 'input.seed: Invalid type', mockNode);
 
       expect(useExecutionStore.getState().failedNodes).toHaveLength(1);
-      expect(useExecutionStore.getState().failedNodes[0].error).toBe('Error 1');
+      expect(useExecutionStore.getState().failedNodes[0].error).toBe('input.seed: Invalid type');
+    });
+
+    it('removing a node that is not listed changes nothing', () => {
+      useExecutionStore.getState().addFailedNode('node-1', 'Error 1', mockNode);
+
+      useExecutionStore.getState().removeFailedNode('node-2');
+
+      expect(useExecutionStore.getState().failedNodes).toHaveLength(1);
+      expect(useExecutionStore.getState().showErrorRecovery).toBe(true);
     });
 
     it('should remove failed node', () => {

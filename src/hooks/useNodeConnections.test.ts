@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useNodeConnections } from './useNodeConnections';
-import type { Node, Edge, Connection, OnConnectStartParams } from 'reactflow';
+import type { Node, Edge, Connection, OnConnectStartParams } from '@xyflow/react';
 
 // Mock reactflow addEdge
-vi.mock('reactflow', () => ({
+vi.mock('@xyflow/react', () => ({
   addEdge: vi.fn((edge, edges) => [...edges, edge]),
 }));
 
@@ -78,7 +78,7 @@ vi.mock('../nodes', () => ({
 import { emit, on } from '../utils/eventBus';
 import { validateEdges } from '../utils/handleValidation';
 import { markEdgeGlows } from '../utils/workflowHelpers';
-import { addEdge } from 'reactflow';
+import { addEdge } from '@xyflow/react';
 
 describe('useNodeConnections', () => {
   let nodes: Node[];
@@ -858,12 +858,6 @@ describe('useNodeConnections', () => {
       expect(on).toHaveBeenCalledWith('autoConnect', expect.any(Function));
     });
 
-    it('should register nodeDataUpdated event listener', () => {
-      renderHook(() => useNodeConnections(createDefaultOptions()));
-
-      expect(on).toHaveBeenCalledWith('nodeDataUpdated', expect.any(Function));
-    });
-
     it('should remove edges on deleteEdge event', () => {
       edges = [
         { id: 'edge-1', source: 'node-1', target: 'node-2' },
@@ -1024,24 +1018,6 @@ describe('useNodeConnections', () => {
       });
 
       expect(addEdge).not.toHaveBeenCalled();
-    });
-
-    it('should update node data on nodeDataUpdated event', () => {
-      renderHook(() => useNodeConnections(createDefaultOptions()));
-
-      const handler = eventHandlers['nodeDataUpdated']?.[0];
-      expect(handler).toBeDefined();
-
-      act(() => {
-        handler({
-          detail: {
-            nodeId: 'node-1',
-            updates: { label: 'Updated Label' },
-          },
-        });
-      });
-
-      expect(setNodes).toHaveBeenCalled();
     });
 
     it('should cleanup event listeners on unmount', () => {

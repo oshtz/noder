@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useNodeOperations } from './useNodeOperations';
-import type { Node, Edge, NodeChange, EdgeChange } from 'reactflow';
+import type { Node, Edge, NodeChange, EdgeChange } from '@xyflow/react';
 
 // Mock dependencies
 vi.mock('../utils/eventBus', () => ({
@@ -87,8 +87,8 @@ vi.mock('../nodes', () => ({
 }));
 
 // Mock reactflow
-vi.mock('reactflow', async () => {
-  const actual = await vi.importActual('reactflow');
+vi.mock('@xyflow/react', async () => {
+  const actual = await vi.importActual('@xyflow/react');
   return {
     ...actual,
     applyNodeChanges: vi.fn((changes, nodes) => {
@@ -292,7 +292,7 @@ describe('useNodeOperations', () => {
         id: 'child-1',
         type: 'text',
         position: { x: 10, y: 10 },
-        parentNode: 'group-1',
+        parentId: 'group-1',
         extent: 'parent',
         data: { executionOrder: 2 },
       };
@@ -309,13 +309,13 @@ describe('useNodeOperations', () => {
       expect(setNodes).toHaveBeenCalled();
       expect(nodes).toHaveLength(1);
       expect(nodes[0].id).toBe('child-1');
-      expect(nodes[0].parentNode).toBeUndefined();
+      expect(nodes[0].parentId).toBeUndefined();
       // Child position should be adjusted to absolute coordinates
       expect(nodes[0].position.x).toBe(110); // 10 + 100
       expect(nodes[0].position.y).toBe(70); // 10 + 100 - 40
     });
 
-    it('should detach children using parentId when parentNode is not set', async () => {
+    it('should detach children using parentId when parentId is not set', async () => {
       const groupNode: Node = {
         id: 'group-1',
         type: 'group',
@@ -737,6 +737,21 @@ describe('useNodeOperations', () => {
       expect(setSelectedNodeId).toHaveBeenCalledWith(null);
     });
 
+    it('keeps the newly selected node when the old one is deselected in the same batch', () => {
+      selectedNodeId = 'node-1';
+      const { result } = renderHook(() => useNodeOperations(createDefaultConfig()));
+
+      act(() => {
+        result.current.handleNodesChange([
+          { type: 'select', id: 'node-2', selected: true },
+          { type: 'select', id: 'node-1', selected: false },
+        ] as NodeChange[]);
+      });
+
+      expect(setSelectedNodeId).toHaveBeenCalledTimes(1);
+      expect(setSelectedNodeId).toHaveBeenCalledWith('node-2');
+    });
+
     it('should not clear selection when different node is deselected', () => {
       selectedNodeId = 'node-1';
       const { result } = renderHook(() => useNodeOperations(createDefaultConfig()));
@@ -796,7 +811,7 @@ describe('useNodeOperations', () => {
         id: 'child-1',
         type: 'text',
         position: { x: 10, y: 10 },
-        parentNode: 'group-1',
+        parentId: 'group-1',
         extent: 'parent',
         data: { executionOrder: 2 },
       };

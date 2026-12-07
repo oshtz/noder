@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import type { Node } from 'reactflow';
+import type { Node } from '@xyflow/react';
 
 export interface ErrorRecoveryHandlersConfig {
   setNodes: React.Dispatch<React.SetStateAction<Node[]>>;

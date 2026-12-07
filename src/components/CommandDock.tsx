@@ -28,7 +28,8 @@ interface CommandDockProps {
   canRedo: boolean;
   hasSelection: boolean;
   hasGroupSelected: boolean;
-  onRun: () => void | Promise<void>;
+  /** `forceAll` runs every node again instead of reusing unchanged outputs. */
+  onRun: (options?: { forceAll?: boolean }) => void | Promise<void>;
   onStop: () => void;
   onRetryFailed: () => void | Promise<void>;
   onOpenOutputs: () => void;
@@ -181,9 +182,10 @@ const CommandDock: React.FC<CommandDockProps> = ({
           <button
             type="button"
             className="command-dock-action command-dock-action--primary"
-            onClick={() => void onRun()}
+            onClick={(event) => void onRun(event.shiftKey ? { forceAll: true } : undefined)}
             disabled={total === 0}
             aria-label="Run workflow"
+            title="Run workflow. Unchanged nodes keep their output; Shift+click runs every node again."
           >
             <FaPlay aria-hidden="true" />
             <span>Run</span>

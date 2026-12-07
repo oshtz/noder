@@ -4,7 +4,8 @@
  */
 
 import { useCallback, useMemo } from 'react';
-import type { Node } from 'reactflow';
+import type { Node } from '@xyflow/react';
+import { getNodeSize } from '../utils/nodeSize';
 
 import { logger } from '../utils/logger';
 // ============================================================================
@@ -74,8 +75,7 @@ export function useGroupOperations({
       maxY = -Infinity;
 
     selectedNonGroupNodes.forEach((node) => {
-      const width = node.width || (node.style as { width?: number })?.width || 280;
-      const height = node.height || (node.style as { height?: number })?.height || 200;
+      const { width, height } = getNodeSize(node, { width: 280, height: 200 });
       minX = Math.min(minX, node.position.x);
       minY = Math.min(minY, node.position.y);
       maxX = Math.max(maxX, node.position.x + width);
@@ -108,7 +108,7 @@ export function useGroupOperations({
       if (selectedNonGroupNodes.some((s) => s.id === node.id)) {
         return {
           ...node,
-          parentNode: groupId,
+          parentId: groupId,
           extent: 'parent' as const,
           position: {
             x: node.position.x - groupPosition.x,
@@ -135,15 +135,15 @@ export function useGroupOperations({
 
       takeSnapshot(true);
 
-      const childNodes = nodes.filter((n) => n.parentNode === groupId);
+      const childNodes = nodes.filter((n) => n.parentId === groupId);
 
       const updatedNodes = nodes
         .filter((n) => n.id !== groupId)
         .map((node) => {
-          if (node.parentNode === groupId) {
+          if (node.parentId === groupId) {
             return {
               ...node,
-              parentNode: undefined,
+              parentId: undefined,
               extent: undefined,
               position: {
                 x: node.position.x + groupNode.position.x,

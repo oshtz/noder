@@ -1,6 +1,6 @@
 import React, { useState, ChangeEvent } from 'react';
 import { ReplicateModelPicker } from './ReplicateModelPicker';
-import { ZodObject, ZodRawShape, ZodSchema } from 'zod';
+import { z, ZodObject, ZodRawShape, ZodSchema } from 'zod';
 
 // =============================================================================
 // Types
@@ -109,11 +109,11 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
     if (definition.zod) {
       const parser =
         definition.allowPassthrough && definition.zod instanceof ZodObject
-          ? (definition.zod as ZodObject<ZodRawShape>).passthrough()
+          ? (definition.zod as ZodObject<ZodRawShape>).loose()
           : definition.zod;
       const parsed = parser.safeParse(next);
       if (!parsed.success) {
-        const fieldErrors = parsed.error.formErrors.fieldErrors as Record<string, string[]>;
+        const fieldErrors = z.flattenError(parsed.error).fieldErrors as Record<string, string[]>;
         setErrors(fieldErrors);
         onChange(next, { path: field.key, value: coerced, valid: false });
         return;
@@ -132,7 +132,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
     onChange(next, { path: field.key, value: coerced, valid: true });
   };
 
-  const renderField = (field: FieldDefinition): JSX.Element => {
+  const renderField = (field: FieldDefinition): React.JSX.Element => {
     // Check if this is a model field for Replicate nodes
     const isReplicateModel = field.key === 'model' && definition.type?.startsWith('replicate-');
 

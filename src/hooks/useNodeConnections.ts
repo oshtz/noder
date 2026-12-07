@@ -4,8 +4,8 @@
  */
 
 import { useState, useCallback, useEffect } from 'react';
-import type { Node, Edge, Connection, OnConnectStartParams } from 'reactflow';
-import { addEdge } from 'reactflow';
+import type { Node, Edge, Connection, OnConnectStartParams } from '@xyflow/react';
+import { addEdge } from '@xyflow/react';
 import { validateEdges } from '../utils/handleValidation';
 import { emit, on } from '../utils/eventBus';
 import { markEdgeGlows } from '../utils/workflowHelpers';
@@ -45,10 +45,7 @@ export interface UseNodeConnectionsReturn {
   connectingNodeId: string | null;
   connectingHandleId: string | null;
   connectingHandleType: string | null;
-  onConnectStart: (
-    event: React.MouseEvent | React.TouchEvent,
-    params: OnConnectStartParams
-  ) => void;
+  onConnectStart: (event: MouseEvent | TouchEvent, params: OnConnectStartParams) => void;
   onConnectEnd: (event: MouseEvent | TouchEvent) => void;
   onConnect: (params: Connection) => void;
 }
@@ -74,7 +71,7 @@ export function useNodeConnections({
    * Handles connection start
    */
   const onConnectStart = useCallback(
-    (event: React.MouseEvent | React.TouchEvent, params: OnConnectStartParams): void => {
+    (event: MouseEvent | TouchEvent, params: OnConnectStartParams): void => {
       const { nodeId, handleId, handleType } = params;
       logger.debug('[onConnectStart] Starting connection from:', { nodeId, handleId, handleType });
 
@@ -274,16 +271,6 @@ export function useNodeConnections({
       );
     };
 
-    const handleNodeDataUpdated = (event: {
-      detail: { nodeId: string; updates: Record<string, unknown> };
-    }): void => {
-      const { nodeId, updates } = event.detail;
-      logger.debug('[App] Node data updated:', { nodeId, updates });
-      setNodes((nds) =>
-        nds.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, ...updates } } : n))
-      );
-    };
-
     const handleAutoConnect = (event: {
       detail: {
         source: string;
@@ -317,20 +304,21 @@ export function useNodeConnections({
         return;
       }
 
-      const handles = targetNode.data?.handles || targetNodeDef.handles || [];
+      const handles = ((targetNode.data?.handles as HandleDefinition[] | undefined) ||
+        targetNodeDef.handles ||
+        []) as HandleDefinition[];
       logger.debug('[handleAutoConnect] Available handles:', handles);
 
-      const compatibleHandle = handles.find((h: HandleDefinition) => {
-        const isInput = h.type === 'input' || h.type === 'target';
-        const isCompatible = h.dataType === handleType;
-        logger.debug('[handleAutoConnect] Checking handle:', h.id, {
-          isInput,
-          isCompatible,
-          handleDataType: h.dataType,
-          requiredType: handleType,
-        });
-        return isInput && isCompatible;
-      });
+      // A node's first input is its general one: it is used whenever it takes
+      // the type, and a named input (reference, audio...) only when it does not.
+      const inputHandles = handles.filter(
+        (h: HandleDefinition) => h.type === 'input' || h.type === 'target'
+      );
+      const generalHandle = inputHandles[0];
+      const compatibleHandle =
+        generalHandle && (generalHandle.dataType === handleType || generalHandle.dataType === 'any')
+          ? generalHandle
+          : inputHandles.find((h: HandleDefinition) => h.dataType === handleType);
 
       if (compatibleHandle) {
         logger.debug('[handleAutoConnect] Compatible handle found:', compatibleHandle.id);
@@ -352,17 +340,12 @@ export function useNodeConnections({
       handleNodeProcessingComplete as (event: unknown) => void
     );
     const offAutoConnect = on('autoConnect', handleAutoConnect as (event: unknown) => void);
-    const offNodeDataUpdated = on(
-      'nodeDataUpdated',
-      handleNodeDataUpdated as (event: unknown) => void
-    );
 
     return () => {
       offDeleteEdge();
       offMoveNodeOrder();
       offNodeProcessingComplete();
       offAutoConnect();
-      offNodeDataUpdated();
     };
   }, [moveNodeOrder, nodes, onConnect, setEdges, setNodes]);
 

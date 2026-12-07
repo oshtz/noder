@@ -1,5 +1,5 @@
 import { useMemo, useRef } from 'react';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 import { migrateWorkflowDocument, LOCAL_WORKFLOW_KEY } from '../utils/workflowSchema';
 import { sortNodesForReactFlow } from '../utils/createNode';
 import { prepareEdges } from '../utils/workflowHelpers';

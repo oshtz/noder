@@ -4,10 +4,11 @@
  */
 
 import { useCallback, useRef } from 'react';
-import type { Node, Edge } from 'reactflow';
-import { executeWorkflow } from '../utils/workflowExecutor';
+import type { Node, Edge } from '@xyflow/react';
+import { executeWorkflow, type NodeSkipReason } from '../utils/workflowExecutor';
+import { notifyInfo } from '../utils/appFeedback';
 import * as db from '../utils/database';
-import { PREVIEW_NODE_TYPES } from '../constants/app';
+import { STORED_OUTPUT_NODE_TYPES } from '../constants/app';
 import { isTauriRuntime } from '../utils/runtime';
 import {
   getPrimaryOutput,
@@ -18,8 +19,8 @@ import type { Workflow, WorkflowHistoryEntry } from './useWorkflowPersistence';
 import type { WorkflowMetadata } from '../utils/workflowSchema';
 import type { FailedNode, ExecutionState } from './useWorkflowExecution';
 import type { ValidationError } from '../types/components';
-import { useSettingsStore } from '../stores/useSettingsStore';
 import { useExecutionStore, type NodeOutput as StoreNodeOutput } from '../stores/useExecutionStore';
+import { getOutputFiles } from './useOutputItems';
 
 import { logger } from '../utils/logger';
 
@@ -34,8 +35,11 @@ interface NodeData {
   [key: string]: unknown;
 }
 
-interface RunWorkflowOptions {
+export interface RunWorkflowOptions {
+  /** Run only these nodes (and whatever they depend on). They always generate again. */
   targetNodeIds?: string[] | null;
+  /** Generate every node again, even ones whose inputs did not change. */
+  forceAll?: boolean;
   trigger?: string;
   resume?: boolean;
   retryNodeIds?: string[] | null;
@@ -46,6 +50,7 @@ interface RunWorkflowOptions {
 
 interface WorkflowResult {
   success: boolean;
+  stopped?: boolean;
   error?: string;
   duration?: number;
   completedCount?: number;
@@ -123,13 +128,9 @@ export function useWorkflowRunner({
   workflowMetadata,
   appendWorkflowHistory,
 }: UseWorkflowRunnerOptions): UseWorkflowRunnerReturn {
-  // Get API keys from settings store
-  const openaiApiKey = useSettingsStore((s) => s.openaiApiKey);
-  const anthropicApiKey = useSettingsStore((s) => s.anthropicApiKey);
-  const replicateApiKey = useSettingsStore((s) => s.replicateApiKey);
-
   const currentWorkflowIdRef = useRef<string | null>(null);
-  const stopRequestedRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const isRunningRef = useRef(false);
 
   /**
    * Gets the execution scope for a set of target nodes
@@ -206,13 +207,15 @@ export function useWorkflowRunner({
    */
   const runWorkflow = useCallback(
     async (options: RunWorkflowOptions = {}): Promise<void> => {
-      if (isProcessing) {
+      if (isProcessing || isRunningRef.current) {
         logger.debug('[Workflow] Workflow is already running');
+        notifyInfo('A run is already in progress. Stop it or wait for it to finish.');
         return;
       }
 
       const {
         targetNodeIds = null,
+        forceAll = false,
         trigger = 'manual',
         resume = false,
         retryNodeIds = null,
@@ -285,6 +288,14 @@ export function useWorkflowRunner({
 
       const effectiveSkipNodeIds = skipFailed ? Array.from(failedNodeIdSet) : [];
       const allowPartial = continueOnError || skipFailed;
+      const isTargetedRun = Array.isArray(targetNodeIds) && targetNodeIds.length > 0;
+
+      // Nodes the user explicitly asked for always generate again; everything
+      // else reuses its stored output when its inputs are unchanged.
+      const forceNodeIdSet = new Set<string>(retryNodeIdSet);
+      if (isTargetedRun) {
+        (targetNodeIds as string[]).forEach((nodeId) => forceNodeIdSet.add(nodeId));
+      }
 
       if (scopedNodes.length === 0) {
         logger.warn('[Workflow] No nodes to execute for the requested scope');
@@ -368,7 +379,9 @@ export function useWorkflowRunner({
       const startedAt = Date.now();
       const workflowId = `workflow-${Date.now()}`;
       currentWorkflowIdRef.current = workflowId;
-      stopRequestedRef.current = false;
+      const abortController = new AbortController();
+      abortControllerRef.current = abortController;
+      isRunningRef.current = true;
       setCurrentWorkflowId(workflowId);
       nodeTimingsRef.current = {};
       useExecutionStore.getState().startExecution(workflowId, !resume);
@@ -378,6 +391,27 @@ export function useWorkflowRunner({
       let workflowError: Error | null = null;
       const runFailedNodeIds = new Set<string>();
       const outputPersistenceTasks: Promise<void>[] = [];
+      const lastPartialAt: Record<string, number> = {};
+
+      const clearNodeRunState = (nodeId: string): void => {
+        setNodes((nds) =>
+          nds.map((n) => {
+            if (n.id !== nodeId) return n;
+            if (!n.data?.isProcessing && !(n.className || '').includes(' processing')) return n;
+            return {
+              ...n,
+              className: (n.className || 'react-flow__node-resizable').replace(' processing', ''),
+              data: { ...n.data, isProcessing: false, isStreaming: false, runProgress: undefined },
+            };
+          })
+        );
+        setEdges((eds) =>
+          eds.map((e) => {
+            if (e.source !== nodeId && e.target !== nodeId) return e;
+            return { ...e, data: { ...e.data, isProcessing: false } };
+          })
+        );
+      };
 
       try {
         setIsProcessing(true);
@@ -396,17 +430,57 @@ export function useWorkflowRunner({
         workflowResult = (await executeWorkflow({
           nodes: scopedNodes as unknown as Parameters<typeof executeWorkflow>[0]['nodes'],
           edges: scopedEdges as unknown as Parameters<typeof executeWorkflow>[0]['edges'],
-          context: {
-            openaiApiKey,
-            anthropicApiKey,
-            replicateApiKey,
-          },
           initialNodeOutputs: initialNodeOutputs as Parameters<
             typeof executeWorkflow
           >[0]['initialNodeOutputs'],
           skipNodeIds: effectiveSkipNodeIds,
           continueOnError: allowPartial,
-          shouldStop: () => stopRequestedRef.current,
+          signal: abortController.signal,
+          forceNodeIds: Array.from(forceNodeIdSet),
+          reuseOutputs: !forceAll,
+          reuseUnkeyedOutputs: isTargetedRun,
+          rerunWhenUnchanged: !isTargetedRun && !resume,
+          onNodeSkip: (node: Node, reason: NodeSkipReason): void => {
+            logger.debug(`[Workflow] Node ${node.id} not executed: ${reason}`);
+            if (reason === 'reused' || reason === 'stopped') {
+              clearNodeRunState(node.id);
+            }
+          },
+          onNodePartial: (node: Node, text: string): void => {
+            // Streamed text arrives token by token; update the node a few times a second.
+            const now = Date.now();
+            if (now - (lastPartialAt[node.id] || 0) < 80) return;
+            lastPartialAt[node.id] = now;
+            setNodes((nds) =>
+              nds.map((n) =>
+                n.id === node.id
+                  ? {
+                      ...n,
+                      data: {
+                        ...n.data,
+                        output: text,
+                        outputs: undefined,
+                        // A half-written answer must never be mistaken for a finished one.
+                        outputKey: undefined,
+                        isStreaming: true,
+                      },
+                    }
+                  : n
+              )
+            );
+          },
+          onNodeDataPatch: (node: Node, patch: Record<string, unknown>): void => {
+            setNodes((nds) =>
+              nds.map((n) => (n.id === node.id ? { ...n, data: { ...n.data, ...patch } } : n))
+            );
+          },
+          onNodeProgress: (node: Node, progress: { completed: number; total: number }): void => {
+            setNodes((nds) =>
+              nds.map((n) =>
+                n.id === node.id ? { ...n, data: { ...n.data, runProgress: progress } } : n
+              )
+            );
+          },
           onNodeStart: (node: Node): void => {
             logger.debug(`[Workflow] Starting node: ${node.id} (${node.type})`);
             nodeTimingsRef.current[node.id] = Date.now();
@@ -433,12 +507,38 @@ export function useWorkflowRunner({
               }))
             );
           },
-          onNodeComplete: (node: Node, output: unknown): void => {
+          onNodeComplete: (
+            node: Node,
+            output: unknown,
+            meta: { requestKey?: string; itemKeys?: string[]; isList?: boolean } = {}
+          ): void => {
             logger.debug(`[Workflow] Completed node: ${node.id}`, output);
             useExecutionStore.getState().setNodeOutput(node.id, output as StoreNodeOutput);
+            // A node that works now is no longer a failure to retry.
+            useExecutionStore.getState().removeFailedNode(node.id);
+            setFailedNodes((prev: FailedNode[]) =>
+              prev.some((n) => n.id === node.id) ? prev.filter((n) => n.id !== node.id) : prev
+            );
             const outputPayload = getPrimaryOutput(output);
             const nodeStartedAt = nodeTimingsRef.current[node.id];
             const runDurationMs = nodeStartedAt ? Date.now() - nodeStartedAt : null;
+            // A tool's result is a file on this machine; that path is what the node keeps.
+            const payloadFields = (outputPayload || {}) as {
+              values?: unknown;
+              localValues?: unknown;
+              localValue?: unknown;
+              type?: unknown;
+            };
+            const payloadValues = Array.isArray(payloadFields.localValues)
+              ? payloadFields.localValues
+              : payloadFields.values;
+            const primaryValue = (payloadFields.localValue ?? outputPayload?.value) as string;
+            const outputValues: string[] =
+              Array.isArray(payloadValues) && payloadValues.length > 0
+                ? (payloadValues as string[])
+                : outputPayload
+                  ? [primaryValue]
+                  : [];
 
             setNodes((nds) =>
               nds.map((n) => {
@@ -448,10 +548,24 @@ export function useWorkflowRunner({
                   ' processing',
                   ''
                 );
-                const nextData: NodeData = { ...n.data, isProcessing: false };
+                const nextData: NodeData = {
+                  ...n.data,
+                  isProcessing: false,
+                  isStreaming: false,
+                  runProgress: undefined,
+                  error: null,
+                };
 
-                if (outputPayload && PREVIEW_NODE_TYPES.has(n.type as string)) {
-                  nextData.output = outputPayload.value;
+                if (outputPayload && STORED_OUTPUT_NODE_TYPES.has(n.type as string)) {
+                  nextData.output = primaryValue;
+                  nextData.outputs = outputValues.length > 1 ? outputValues : undefined;
+                  nextData.outputKey = meta.requestKey;
+                  nextData.outputIsList = meta.isList ? true : undefined;
+                  // The saved copies of the old results are recorded again below.
+                  nextData.outputFiles = undefined;
+                  nextData.outputItemKeys = meta.isList ? meta.itemKeys : undefined;
+                  // New results: the pick made among the old ones no longer applies.
+                  nextData.selectedOutputIndex = undefined;
                   if (outputPayload.metadata?.model) {
                     nextData.metadata = outputPayload.metadata.model.split('/').pop();
                   }
@@ -469,23 +583,44 @@ export function useWorkflowRunner({
               })
             );
 
-            if (outputPayload && PREVIEW_NODE_TYPES.has(node.type as string)) {
-              const outputType = getOutputTypeFromNodeType(node.type as string);
+            if (outputPayload && STORED_OUTPUT_NODE_TYPES.has(node.type as string)) {
+              const outputType =
+                typeof payloadFields.type === 'string'
+                  ? payloadFields.type
+                  : getOutputTypeFromNodeType(node.type as string);
 
-              const persistAndSaveOutput = async (): Promise<void> => {
+              // The node shows its results from these copies once the URLs expire.
+              const rememberLocalCopy = (url: string, localPath: string): void => {
+                setNodes((nds) =>
+                  nds.map((n) => {
+                    if (n.id !== node.id) return n;
+                    const current = n.data as NodeData;
+                    const stillShown =
+                      current.output === url ||
+                      (Array.isArray(current.outputs) && current.outputs.includes(url));
+                    if (!stillShown) return n;
+                    return {
+                      ...n,
+                      data: {
+                        ...current,
+                        outputFiles: { ...getOutputFiles(current), [url]: localPath },
+                      },
+                    };
+                  })
+                );
+              };
+
+              const persistAndSaveOutput = async (value: string): Promise<void> => {
                 logger.debug('[Persist] Starting persist for node:', node.id, 'type:', outputType);
 
                 try {
-                  const localValue = await persistOutputToLocal(
-                    outputPayload.value,
-                    outputType,
-                    node.id
-                  );
+                  const localValue = await persistOutputToLocal(value, outputType, node.id);
+                  if (localValue !== value) rememberLocalCopy(value, localValue);
 
                   const outputData = {
                     type: outputType,
                     value: localValue,
-                    originalUrl: outputPayload.value,
+                    originalUrl: value,
                     nodeId: node.id,
                     nodeType: node.type,
                     prompt: (node.data as NodeData)?.prompt || (node.data as NodeData)?.text || '',
@@ -507,7 +642,7 @@ export function useWorkflowRunner({
 
                   const fallbackData = {
                     type: outputType,
-                    value: outputPayload.value,
+                    value,
                     nodeId: node.id,
                     nodeType: node.type,
                     prompt: (node.data as NodeData)?.prompt || (node.data as NodeData)?.text || '',
@@ -525,7 +660,10 @@ export function useWorkflowRunner({
                 }
               };
 
-              outputPersistenceTasks.push(persistAndSaveOutput());
+              // Every output of a multi-output run goes to the gallery.
+              outputValues.forEach((value) => {
+                outputPersistenceTasks.push(persistAndSaveOutput(value));
+              });
             }
 
             setEdges((eds) =>
@@ -549,11 +687,10 @@ export function useWorkflowRunner({
 
             runFailedNodeIds.add(node.id);
 
-            setFailedNodes((prev: FailedNode[]) => {
-              const existing = prev.find((n) => n.id === node.id);
-              if (existing) return prev;
-              return [...prev, { id: node.id, error: error.message, node: node as Node }];
-            });
+            setFailedNodes((prev: FailedNode[]) => [
+              ...prev.filter((n) => n.id !== node.id),
+              { id: node.id, error: error.message, node: node as Node },
+            ]);
 
             setShowErrorRecovery(true);
 
@@ -566,6 +703,8 @@ export function useWorkflowRunner({
                   data: {
                     ...n.data,
                     isProcessing: false,
+                    isStreaming: false,
+                    runProgress: undefined,
                     error: error.message,
                     ...(runDurationMs !== null
                       ? { lastRunDurationMs: runDurationMs, lastRunAt: Date.now() }
@@ -608,6 +747,9 @@ export function useWorkflowRunner({
 
         if (workflowResult.success) {
           logger.debug('[Workflow] Workflow completed successfully', workflowResult);
+        } else if (workflowResult.stopped) {
+          logger.debug('[Workflow] Workflow stopped by user', workflowResult);
+          notifyInfo('Run stopped. In-flight requests were cancelled.', 'Stopped');
         } else if (!allowPartial) {
           throw new Error(workflowResult.error || 'Workflow execution failed');
         } else {
@@ -682,7 +824,8 @@ export function useWorkflowRunner({
         setIsProcessing(false);
         setCurrentWorkflowId(null);
         currentWorkflowIdRef.current = null;
-        stopRequestedRef.current = false;
+        abortControllerRef.current = null;
+        isRunningRef.current = false;
         logger.debug('[Workflow] Execution completed');
       }
     },
@@ -692,9 +835,6 @@ export function useWorkflowRunner({
       edges,
       getExecutionScope,
       getDownstreamNodeIds,
-      openaiApiKey,
-      anthropicApiKey,
-      replicateApiKey,
       setNodes,
       setEdges,
       setValidationErrors,
@@ -712,10 +852,12 @@ export function useWorkflowRunner({
   );
 
   const stopWorkflow = useCallback((): void => {
-    if (!isProcessing) return;
-    stopRequestedRef.current = true;
+    if (!abortControllerRef.current) return;
+    // Aborting cancels the provider requests that are still running, so a
+    // stopped run stops costing money.
+    abortControllerRef.current.abort();
     logger.debug('[Workflow] Stop requested');
-  }, [isProcessing]);
+  }, []);
 
   return {
     runWorkflow,

@@ -2,7 +2,7 @@
  * Types specific to ImageNode and related image generation components
  */
 
-import type { Position } from 'reactflow';
+import type { Position } from '@xyflow/react';
 import type { HandleDataType } from './components';
 
 // =============================================================================
@@ -37,7 +37,6 @@ export interface ImageNodeData {
   status: string;
   metadata?: string;
   isProcessing?: boolean;
-  chipValues?: Record<string, string>;
   convertedSrc?: string;
   mediaPath?: string;
   imageUrl?: string;
@@ -58,6 +57,8 @@ export interface CreateImageNodeParams {
   handleRemoveNode: (id: string) => void;
   position?: { x: number; y: number };
   defaultModel?: string;
+  /** Provider the default model runs on (from Settings). */
+  defaultProvider?: string;
 }
 
 // =============================================================================

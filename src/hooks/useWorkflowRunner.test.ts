@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useWorkflowRunner } from './useWorkflowRunner';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 import { useExecutionStore } from '../stores/useExecutionStore';
 import { isTauriRuntime } from '../utils/runtime';
 
@@ -43,7 +43,7 @@ vi.mock('../utils/workflowHelpers', () => ({
 
 // Mock constants
 vi.mock('../constants/app', () => ({
-  PREVIEW_NODE_TYPES: new Set(['image', 'text', 'video']),
+  STORED_OUTPUT_NODE_TYPES: new Set(['image', 'text', 'video']),
 }));
 
 // Mock settings store
@@ -90,8 +90,16 @@ describe('useWorkflowRunner', () => {
     { id: 'edge-2', source: 'node-2', target: 'node-3' },
   ];
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    // Some tests change what these return; every test starts from the defaults.
+    const helpers = await import('../utils/workflowHelpers');
+    vi.mocked(helpers.persistOutputToLocal).mockImplementation((value) => Promise.resolve(value));
+    vi.mocked(helpers.getPrimaryOutput).mockImplementation((output) =>
+      output === null || output === undefined
+        ? null
+        : ({ value: output, metadata: { model: 'test-model' } } as never)
+    );
     useExecutionStore.getState().reset();
     vi.mocked(isTauriRuntime).mockReturnValue(true);
 
@@ -430,7 +438,7 @@ describe('useWorkflowRunner', () => {
       expect(mockSetNodes).toHaveBeenCalled();
     });
 
-    it('should pass correct context to executeWorkflow', async () => {
+    it('runs with an abort signal and reuses unchanged outputs by default', async () => {
       const { result } = renderHookWithDefaults();
 
       await act(async () => {
@@ -438,15 +446,105 @@ describe('useWorkflowRunner', () => {
       });
 
       const { executeWorkflow } = await import('../utils/workflowExecutor');
-      expect(executeWorkflow).toHaveBeenCalledWith(
-        expect.objectContaining({
-          context: {
-            openaiApiKey: 'test-openai-key',
-            anthropicApiKey: 'test-anthropic-key',
-            replicateApiKey: 'test-replicate-key',
-          },
-        })
+      const options = vi.mocked(executeWorkflow).mock.calls[0][0];
+      expect(options.signal).toBeInstanceOf(AbortSignal);
+      expect(options.signal.aborted).toBe(false);
+      expect(options.reuseOutputs).toBe(true);
+      expect(options.forceNodeIds).toEqual([]);
+      // A full run of an unchanged workflow still produces something.
+      expect(options.rerunWhenUnchanged).toBe(true);
+    });
+
+    it('forces the targeted node to run and keeps its inputs', async () => {
+      const { result } = renderHookWithDefaults();
+
+      await act(async () => {
+        await result.current.runWorkflow({ targetNodeIds: ['node-2'] });
+      });
+
+      const { executeWorkflow } = await import('../utils/workflowExecutor');
+      const options = vi.mocked(executeWorkflow).mock.calls[0][0];
+      expect(options.forceNodeIds).toEqual(['node-2']);
+      expect(options.reuseOutputs).toBe(true);
+      expect(options.reuseUnkeyedOutputs).toBe(true);
+      expect(options.rerunWhenUnchanged).toBe(false);
+    });
+
+    it('runs every node again when forceAll is set', async () => {
+      const { result } = renderHookWithDefaults();
+
+      await act(async () => {
+        await result.current.runWorkflow({ forceAll: true });
+      });
+
+      const { executeWorkflow } = await import('../utils/workflowExecutor');
+      const options = vi.mocked(executeWorkflow).mock.calls[0][0];
+      expect(options.reuseOutputs).toBe(false);
+    });
+
+    it('stopWorkflow aborts the signal given to the executor', async () => {
+      const { executeWorkflow } = await import('../utils/workflowExecutor');
+      let finish: (value: unknown) => void = () => {};
+      vi.mocked(executeWorkflow).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }) as never
       );
+      const { result } = renderHookWithDefaults();
+
+      let runPromise: Promise<unknown> = Promise.resolve();
+      await act(async () => {
+        runPromise = result.current.runWorkflow();
+        await Promise.resolve();
+      });
+
+      const signal = vi.mocked(executeWorkflow).mock.calls[0][0].signal as AbortSignal;
+      expect(signal.aborted).toBe(false);
+
+      act(() => {
+        result.current.stopWorkflow();
+      });
+      expect(signal.aborted).toBe(true);
+
+      await act(async () => {
+        finish({
+          success: false,
+          stopped: true,
+          duration: 10,
+          completedCount: 0,
+          nodeOutputs: {},
+        });
+        await runPromise;
+      });
+    });
+
+    it('does not start a second run while one is in progress', async () => {
+      const { executeWorkflow } = await import('../utils/workflowExecutor');
+      let finish: (value: unknown) => void = () => {};
+      vi.mocked(executeWorkflow).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }) as never
+      );
+      const { result } = renderHookWithDefaults();
+
+      let firstRun: Promise<unknown> = Promise.resolve();
+      await act(async () => {
+        firstRun = result.current.runWorkflow();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await result.current.runWorkflow();
+      });
+
+      expect(executeWorkflow).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        finish({ success: true, duration: 10, completedCount: 0, nodeOutputs: {} });
+        await firstRun;
+      });
     });
 
     it('should handle workflow error and add validation error', async () => {
@@ -607,6 +705,83 @@ describe('useWorkflowRunner', () => {
 
       // setNodes should be called to update node output
       expect(mockSetNodes).toHaveBeenCalled();
+    });
+
+    it('remembers where each result was saved, so the node can show it after the URL expires', async () => {
+      const { executeWorkflow } = await import('../utils/workflowExecutor');
+      const { persistOutputToLocal } = await import('../utils/workflowHelpers');
+      const urls = ['https://replicate.delivery/a.mp4', 'https://replicate.delivery/b.mp4'];
+      vi.mocked(persistOutputToLocal).mockImplementation(async (value: string) =>
+        value.replace('https://replicate.delivery/', '/dl/')
+      );
+      let nodes: Node[] = [
+        {
+          id: 'node-3',
+          type: 'video',
+          position: { x: 0, y: 0 },
+          data: { output: 'old', outputFiles: { old: '/dl/old.mp4' } },
+        },
+        { id: 'other', type: 'video', position: { x: 0, y: 0 }, data: { output: urls[0] } },
+      ];
+      mockSetNodes.mockImplementation((updater: unknown) => {
+        nodes = typeof updater === 'function' ? (updater as (n: Node[]) => Node[])(nodes) : nodes;
+      });
+      vi.mocked(executeWorkflow).mockImplementation(async (options) => {
+        options.onNodeComplete?.({ id: 'node-3', type: 'video', data: {} } as Node, {
+          values: urls,
+        });
+        return { success: true, duration: 100, completedCount: 1, nodeOutputs: {} } as never;
+      });
+      const { getPrimaryOutput } = await import('../utils/workflowHelpers');
+      vi.mocked(getPrimaryOutput).mockImplementation(
+        (output) =>
+          ({
+            value: urls[0],
+            values: (output as { values: string[] }).values,
+            metadata: {},
+          }) as never
+      );
+
+      const { result } = renderHookWithDefaults();
+      await act(async () => {
+        await result.current.runWorkflow();
+      });
+
+      const node = nodes.find((n) => n.id === 'node-3') as Node;
+      expect(node.data.outputs).toEqual(urls);
+      // The copies of the old result went with it.
+      expect(node.data.outputFiles).toEqual({
+        [urls[0] as string]: '/dl/a.mp4',
+        [urls[1] as string]: '/dl/b.mp4',
+      });
+      expect(nodes.find((n) => n.id === 'other')?.data.outputFiles).toBeUndefined();
+    });
+
+    it('does not record a copy for a result the node no longer holds', async () => {
+      const { executeWorkflow } = await import('../utils/workflowExecutor');
+      const { persistOutputToLocal } = await import('../utils/workflowHelpers');
+      const url = 'https://replicate.delivery/a.png';
+      let nodes: Node[] = [{ id: 'node-2', type: 'image', position: { x: 0, y: 0 }, data: {} }];
+      mockSetNodes.mockImplementation((updater: unknown) => {
+        nodes = typeof updater === 'function' ? (updater as (n: Node[]) => Node[])(nodes) : nodes;
+      });
+      vi.mocked(persistOutputToLocal).mockImplementation(async () => {
+        // The user ran the node again while the download was going.
+        nodes = nodes.map((n) => ({ ...n, data: { ...n.data, output: 'https://cdn/newer.png' } }));
+        return '/dl/a.png';
+      });
+      vi.mocked(executeWorkflow).mockImplementation(async (options) => {
+        options.onNodeComplete?.({ id: 'node-2', type: 'image', data: {} } as Node, url);
+        return { success: true, duration: 100, completedCount: 1, nodeOutputs: {} } as never;
+      });
+
+      const { result } = renderHookWithDefaults();
+      await act(async () => {
+        await result.current.runWorkflow();
+      });
+
+      expect(nodes[0]?.data.output).toBe('https://cdn/newer.png');
+      expect(nodes[0]?.data.outputFiles).toBeUndefined();
     });
 
     it('should call onNodeError callback during execution', async () => {

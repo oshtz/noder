@@ -1,6 +1,7 @@
 import React from 'react';
-import { useViewport } from 'reactflow';
-import type { Node } from 'reactflow';
+import { useViewport } from '@xyflow/react';
+import type { Node } from '@xyflow/react';
+import { getNodeSize } from '../utils/nodeSize';
 
 export interface HelperLinesProps {
   /** Y coordinate for horizontal line (null to hide) */
@@ -97,12 +98,10 @@ export const getHelperLines = (
   const draggingId = draggingNode.id;
   const draggingX = draggingNode.position?.x ?? 0;
   const draggingY = draggingNode.position?.y ?? 0;
-  const draggingWidth =
-    draggingNode.width ||
-    (typeof draggingNode.style?.width === 'number' ? draggingNode.style.width : 280);
-  const draggingHeight =
-    draggingNode.height ||
-    (typeof draggingNode.style?.height === 'number' ? draggingNode.style.height : 200);
+  const { width: draggingWidth, height: draggingHeight } = getNodeSize(draggingNode, {
+    width: 280,
+    height: 200,
+  });
 
   // Calculate dragging node's key positions
   const draggingLeft = draggingX;
@@ -125,10 +124,10 @@ export const getHelperLines = (
 
     const nodeX = node.position?.x ?? 0;
     const nodeY = node.position?.y ?? 0;
-    const nodeWidth =
-      node.width || (typeof node.style?.width === 'number' ? node.style.width : 280);
-    const nodeHeight =
-      node.height || (typeof node.style?.height === 'number' ? node.style.height : 200);
+    const { width: nodeWidth, height: nodeHeight } = getNodeSize(node, {
+      width: 280,
+      height: 200,
+    });
 
     // Other node's key positions
     const nodeLeft = nodeX;

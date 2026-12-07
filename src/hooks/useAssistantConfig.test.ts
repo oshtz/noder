@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { useAssistantConfig } from './useAssistantConfig';
-import type { Node, Edge, ReactFlowInstance } from 'reactflow';
+import type { Node, Edge, ReactFlowInstance } from '@xyflow/react';
 import type { WorkflowTemplate } from '../utils/workflowTemplates';
 
 // ============================================================================

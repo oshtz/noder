@@ -4,7 +4,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createToolExecutor } from './assistantToolExecutor';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 
 // Mock dependencies
 vi.mock('../nodes', () => ({

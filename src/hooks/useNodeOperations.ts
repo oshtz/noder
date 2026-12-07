@@ -1,11 +1,13 @@
 import { useCallback } from 'react';
-import type { Node, Edge, NodeChange, EdgeChange } from 'reactflow';
-import { applyNodeChanges, applyEdgeChanges } from 'reactflow';
+import type { Node, Edge, NodeChange, EdgeChange } from '@xyflow/react';
+import { applyNodeChanges, applyEdgeChanges } from '@xyflow/react';
 import { emit } from '../utils/eventBus';
 import { deleteFileFromReplicate } from '../utils/replicateFiles';
 import { markEdgeGlows } from '../utils/workflowHelpers';
 import { getHelperLines } from '../components/HelperLines';
 import { nodeCreators } from '../nodes';
+import { useSettingsStore, type NodeType as ModelNodeType } from '../stores/useSettingsStore';
+import { getProviderAvailability } from '../engine/providers/availability';
 
 import { logger } from '../utils/logger';
 export interface NodeOperationsConfig {
@@ -36,7 +38,7 @@ export interface NodeOperationsResult {
   handleNodesChange: (changes: NodeChange[]) => void;
   handleEdgesChange: (changes: EdgeChange[]) => void;
   handleNodeDragStart: () => void;
-  handleNodeDrag: (event: React.MouseEvent, node: Node) => void;
+  handleNodeDrag: (event: MouseEvent | TouchEvent, node: Node) => void;
   handleNodeDragStop: () => void;
 }
 
@@ -63,7 +65,7 @@ export function useNodeOperations({
     async (nodeId: string): Promise<void> => {
       const nodeToRemove = nodes.find((n) => n.id === nodeId);
 
-      if (nodeToRemove?.type === 'media' && nodeToRemove.data.replicateFileId) {
+      if (nodeToRemove?.type === 'media' && typeof nodeToRemove.data.replicateFileId === 'string') {
         try {
           await deleteFileFromReplicate(nodeToRemove.data.replicateFileId);
         } catch (error) {
@@ -78,9 +80,9 @@ export function useNodeOperations({
         return nds
           .filter((node) => node.id !== nodeId)
           .map((node) => {
-            if (isGroupNode && (node.parentNode === nodeId || node.parentId === nodeId)) {
+            if (isGroupNode && (node.parentId === nodeId || node.parentId === nodeId)) {
               const {
-                parentNode: _parentNode,
+                parentId: _parentNode,
                 parentId: _parentId,
                 extent: _extent,
                 ...cleanNode
@@ -121,7 +123,7 @@ export function useNodeOperations({
       }
 
       const highestOrder = nodes.reduce(
-        (max, node) => Math.max(max, node.data.executionOrder || 0),
+        (max, node) => Math.max(max, Number(node.data.executionOrder) || 0),
         0
       );
 
@@ -133,11 +135,26 @@ export function useNodeOperations({
         upscaler: defaultUpscalerModel,
       };
 
+      // The default provider from Settings applies to its default model, and
+      // only when that provider is set up. Otherwise the provider is worked
+      // out from the model when the node runs.
+      const defaultModel = defaultModelMap[type];
+      const settings = useSettingsStore.getState();
+      const preferredProvider =
+        defaultModel && type in defaultModelMap
+          ? settings.getDefaultProvider(type as ModelNodeType)
+          : null;
+      const defaultProvider =
+        preferredProvider && getProviderAvailability()[preferredProvider]
+          ? preferredProvider
+          : undefined;
+
       const newNode = createNodeFn({
         id: nodeId,
         handleRemoveNode: handleRemoveNode,
         position: position,
-        defaultModel: defaultModelMap[type],
+        defaultModel,
+        defaultProvider,
         data: {
           executionOrder: highestOrder + 1,
         },
@@ -166,7 +183,7 @@ export function useNodeOperations({
     (nodeId: string, direction: 'up' | 'down'): void => {
       setNodes((nds) => {
         const sortedNodes = [...nds].sort(
-          (a, b) => (a.data.executionOrder || 0) - (b.data.executionOrder || 0)
+          (a, b) => (Number(a.data.executionOrder) || 0) - (Number(b.data.executionOrder) || 0)
         );
         const nodeIndex = sortedNodes.findIndex((n) => n.id === nodeId);
         if (nodeIndex === -1) return nds;
@@ -210,11 +227,11 @@ export function useNodeOperations({
 
         if (removedGroupIds.length > 0) {
           updatedNodes = updatedNodes.map((node) => {
-            const parentId = node.parentNode || node.parentId;
+            const parentId = node.parentId || node.parentId;
             if (parentId && removedGroupIds.includes(parentId)) {
               const removedGroup = nds.find((n) => n.id === parentId);
               const {
-                parentNode: _parentNode2,
+                parentId: _parentNode2,
                 parentId: _pId,
                 extent: _extent2,
                 ...cleanNode
@@ -234,12 +251,17 @@ export function useNodeOperations({
         return updatedNodes;
       });
 
+      // One batch can both select a node and deselect the previous one, in
+      // either order; the newly selected node wins.
+      let newlySelectedId: string | null = null;
+      let deselectedCurrent = false;
       changes.forEach((change) => {
-        if (change.type === 'select') {
-          if (change.selected) setSelectedNodeId(change.id);
-          else if (selectedNodeId === change.id) setSelectedNodeId(null);
-        }
+        if (change.type !== 'select') return;
+        if (change.selected) newlySelectedId = change.id;
+        else if (change.id === selectedNodeId) deselectedCurrent = true;
       });
+      if (newlySelectedId) setSelectedNodeId(newlySelectedId);
+      else if (deselectedCurrent) setSelectedNodeId(null);
 
       if (hasStructuralChange) takeSnapshotRef.current?.(true);
     },
@@ -273,7 +295,7 @@ export function useNodeOperations({
   const handleNodeDragStart = useCallback(() => takeSnapshotRef.current?.(true), [takeSnapshotRef]);
 
   const handleNodeDrag = useCallback(
-    (event: React.MouseEvent, node: Node): void => {
+    (event: MouseEvent | TouchEvent, node: Node): void => {
       const { horizontal, vertical, snapPosition } = getHelperLines(node, nodes as Node[]);
       setHelperLines({ horizontal, vertical });
       if (snapPosition) {

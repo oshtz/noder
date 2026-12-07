@@ -4,7 +4,7 @@
  * Functions for creating and organizing workflow nodes.
  */
 
-import type { Node, XYPosition } from 'reactflow';
+import type { Node, XYPosition } from '@xyflow/react';
 import type { NodeHandle } from '../types/components';
 
 import { logger } from './logger';
@@ -76,7 +76,7 @@ export const createNode = ({
 /**
  * Ensures parent/group nodes come before their child nodes in the array.
  * React Flow requires parent nodes to be defined before children that reference them.
- * This also removes orphaned parentNode references (where the parent doesn't exist).
+ * This also removes orphaned parentId references (where the parent doesn't exist).
  * This prevents "Parent node not found" errors.
  *
  * @param nodes - Array of React Flow nodes
@@ -88,7 +88,7 @@ export const sortNodesForReactFlow = <T extends Node>(nodes: T[]): T[] => {
   // Build a set of all existing node IDs
   const existingNodeIds = new Set(nodes.map((node) => node.id));
 
-  // Clean up orphaned parentNode references and categorize nodes
+  // Clean up orphaned parentId references and categorize nodes
   const parentNodes: T[] = [];
   const childNodes: T[] = [];
   const regularNodes: T[] = [];
@@ -96,7 +96,7 @@ export const sortNodesForReactFlow = <T extends Node>(nodes: T[]): T[] => {
   // First pass: identify all parent node IDs that are referenced AND exist
   const validParentIds = new Set<string>();
   nodes.forEach((node) => {
-    const parentId = node.parentNode || node.parentId;
+    const parentId = node.parentId || node.parentId;
     if (parentId && existingNodeIds.has(parentId)) {
       validParentIds.add(parentId);
     }
@@ -104,14 +104,14 @@ export const sortNodesForReactFlow = <T extends Node>(nodes: T[]): T[] => {
 
   // Second pass: categorize nodes and clean up orphaned references
   const cleanedNodes = nodes.map((node) => {
-    const parentId = node.parentNode || node.parentId;
+    const parentId = node.parentId || node.parentId;
 
     // If node has a parent reference but that parent doesn't exist, remove the reference
     if (parentId && !existingNodeIds.has(parentId)) {
       logger.warn(
-        `[sortNodesForReactFlow] Removing orphaned parentNode reference "${parentId}" from node "${node.id}"`
+        `[sortNodesForReactFlow] Removing orphaned parentId reference "${parentId}" from node "${node.id}"`
       );
-      const { parentNode: _parentNode, parentId: _parentId, extent: _extent, ...cleanNode } = node;
+      const { parentId: _parentNode, parentId: _parentId, extent: _extent, ...cleanNode } = node;
       return cleanNode as T;
     }
     return node;
@@ -122,7 +122,7 @@ export const sortNodesForReactFlow = <T extends Node>(nodes: T[]): T[] => {
     if (validParentIds.has(node.id) || node.type === 'group') {
       // This is a parent/group node
       parentNodes.push(node);
-    } else if (node.parentNode || node.parentId) {
+    } else if (node.parentId || node.parentId) {
       // This is a child node with valid parent
       childNodes.push(node);
     } else {

@@ -2,7 +2,7 @@
  * Types specific to TextNode and related text generation components
  */
 
-import type { Position } from 'reactflow';
+import type { Position } from '@xyflow/react';
 import type { HandleDataType } from './components';
 
 // =============================================================================
@@ -37,7 +37,6 @@ export interface TextNodeData {
   output: string | null;
   status: string;
   metadata?: string;
-  chipValues?: Record<string, string>;
   isProcessing?: boolean;
 }
 
@@ -56,6 +55,8 @@ export interface CreateTextNodeParams {
   handleRemoveNode: (id: string) => void;
   position?: { x: number; y: number };
   defaultModel?: string;
+  /** Provider the default model runs on (from Settings). */
+  defaultProvider?: string;
 }
 
 // =============================================================================

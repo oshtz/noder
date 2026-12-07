@@ -9,14 +9,14 @@ import { applyTemplate } from '../utils/workflowTemplates';
 import { markEdgeGlows } from '../utils/workflowHelpers';
 import type { Workflow } from './useWorkflowPersistence';
 import type { WorkflowTemplate } from '../utils/workflowTemplates';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 
 // Mock dependencies
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
 }));
 
-vi.mock('reactflow', () => ({
+vi.mock('@xyflow/react', () => ({
   useUpdateNodeInternals: () => vi.fn(),
 }));
 
@@ -744,7 +744,7 @@ describe('useWelcomeHandlers', () => {
         result.current.handleLoadTemplate(mockTemplate);
       });
 
-      expect(applyTemplate).toHaveBeenCalledWith(mockTemplate, handleRemoveNode);
+      expect(applyTemplate).toHaveBeenCalledWith(mockTemplate, handleRemoveNode, undefined);
     });
 
     it('should set nodes from template', () => {
@@ -836,7 +836,7 @@ describe('useWelcomeHandlers', () => {
         result.current.handleLoadTemplate(mockTemplate);
       });
 
-      expect(applyTemplate).toHaveBeenCalledWith(mockTemplate, handleRemoveNode);
+      expect(applyTemplate).toHaveBeenCalledWith(mockTemplate, handleRemoveNode, undefined);
     });
   });
 

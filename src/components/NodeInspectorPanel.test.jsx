@@ -81,3 +81,84 @@ describe('NodeInspectorPanel', () => {
     expect(screen.queryByText('Select a node')).not.toBeInTheDocument();
   });
 });
+
+describe('NodeInspectorPanel: title and Model section by node type', () => {
+  const renderPanel = (node) =>
+    render(
+      <NodeInspectorPanel
+        selectedNode={{ position: { x: 0, y: 0 }, ...node }}
+        incomingEdges={[]}
+        outgoingEdges={[]}
+        outputs={[]}
+        failedNode={null}
+        onRunNode={vi.fn()}
+        onRetryNode={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+  it.each([
+    ['list', 'List'],
+    ['element', 'Element'],
+    ['extract-frame', 'Extract Frame'],
+    ['join-clips', 'Join Clips'],
+    ['add-audio', 'Add Audio'],
+    ['trim-clip', 'Trim Clip'],
+  ])('titles an untitled %s node "%s"', (type, title) => {
+    renderPanel({ id: `${type}-1`, type, data: {} });
+
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(title);
+    expect(screen.getByLabelText(`Node inspector for ${title}`)).toBeInTheDocument();
+  });
+
+  it('prefers the custom title, then the node’s own title, over the type name', () => {
+    const { unmount } = renderPanel({
+      id: 'join-1',
+      type: 'join-clips',
+      data: { title: 'Join Clips', customTitle: 'Final cut' },
+    });
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Final cut');
+    unmount();
+
+    renderPanel({ id: 'list-1', type: 'list', data: { title: 'Shot list' } });
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Shot list');
+  });
+
+  it('falls back to the type, then the id, for other untitled nodes', () => {
+    const { unmount } = renderPanel({ id: 'chip-1', type: 'chip', data: {} });
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('chip');
+    unmount();
+
+    renderPanel({ id: 'mystery-1', data: {} });
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('mystery-1');
+  });
+
+  it.each(['list', 'element', 'extract-frame', 'join-clips', 'add-audio', 'trim-clip', 'chip'])(
+    'hides the Model section for a %s node, which runs no model',
+    (type) => {
+      renderPanel({ id: `${type}-1`, type, data: { metadata: 'leftover' } });
+
+      expect(screen.queryByText('Model')).not.toBeInTheDocument();
+      expect(screen.queryByText('No model selected')).not.toBeInTheDocument();
+      expect(screen.queryByText('leftover')).not.toBeInTheDocument();
+      expect(screen.getByText('Settings')).toBeInTheDocument();
+    }
+  );
+
+  it.each(['text', 'image', 'upscaler', 'video', 'audio'])(
+    'shows the Model section for a %s node even before a model is picked',
+    (type) => {
+      renderPanel({ id: `${type}-1`, type, data: {} });
+
+      expect(screen.getByText('Model')).toBeInTheDocument();
+      expect(screen.getByText('No model selected')).toBeInTheDocument();
+    }
+  );
+
+  it('shows the model of any node that carries one', () => {
+    renderPanel({ id: 'custom-1', type: 'custom', data: { model: 'owner/custom-model' } });
+
+    expect(screen.getByText('Model')).toBeInTheDocument();
+    expect(screen.getByText('owner/custom-model')).toBeInTheDocument();
+  });
+});

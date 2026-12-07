@@ -1,8 +1,9 @@
-import React from 'react';
-import type { Edge, Node } from 'reactflow';
+import React, { useEffect } from 'react';
+import type { Edge, Node } from '@xyflow/react';
 import { FaPlay, FaRedo, FaTimes } from 'react-icons/fa';
 import type { FailedNode } from '../hooks/useWorkflowExecution';
 import type { Output } from './gallery';
+import { useInspectorStore } from '../stores/useInspectorStore';
 import './WorkflowUX.css';
 
 interface NodeInspectorPanelProps {
@@ -30,9 +31,29 @@ const formatDuration = (ms: unknown): string | null => {
   return `${minutes}m ${Math.round(seconds % 60)}s`;
 };
 
+/** Names for node types whose nodes can lack a title (nodes placed by a template). */
+const TYPE_TITLES: Record<string, string> = {
+  list: 'List',
+  element: 'Element',
+  'extract-frame': 'Extract Frame',
+  'join-clips': 'Join Clips',
+  'add-audio': 'Add Audio',
+  'trim-clip': 'Trim Clip',
+};
+
+/** Node types that run a model. The others have no model to show. */
+const MODEL_NODE_TYPES = new Set(['text', 'image', 'upscaler', 'video', 'audio']);
+
 const getNodeTitle = (node: Node): string => {
   const data = node.data || {};
-  return String(data.customTitle || data.title || data.label || node.type || node.id);
+  return String(
+    data.customTitle ||
+      data.title ||
+      data.label ||
+      TYPE_TITLES[node.type || ''] ||
+      node.type ||
+      node.id
+  );
 };
 
 const NodeInspectorPanel: React.FC<NodeInspectorPanelProps> = ({
@@ -47,6 +68,17 @@ const NodeInspectorPanel: React.FC<NodeInspectorPanelProps> = ({
   onMoveNodeOrder,
   onClose,
 }) => {
+  const setInspectorNodeId = useInspectorStore((state) => state.setNodeId);
+  const setInspectorSlot = useInspectorStore((state) => state.setSlot);
+  const selectedId = selectedNode?.id ?? null;
+
+  // Tell the selected node that the inspector is showing it, so it can render
+  // its settings form into the slot below.
+  useEffect(() => {
+    setInspectorNodeId(selectedId);
+    return () => setInspectorNodeId(null);
+  }, [selectedId, setInspectorNodeId]);
+
   if (!selectedNode) {
     return null;
   }
@@ -75,9 +107,16 @@ const NodeInspectorPanel: React.FC<NodeInspectorPanelProps> = ({
       </div>
 
       <div className="inspector-body">
-        <section className="inspector-section">
-          <p className="inspector-section-title">Model</p>
-          <div className="inspector-model">{String(model)}</div>
+        {(MODEL_NODE_TYPES.has(selectedNode.type || '') || !!selectedNode.data?.model) && (
+          <section className="inspector-section">
+            <p className="inspector-section-title">Model</p>
+            <div className="inspector-model">{String(model)}</div>
+          </section>
+        )}
+
+        <section className="inspector-section inspector-settings-section">
+          <p className="inspector-section-title">Settings</p>
+          <div ref={setInspectorSlot} className="inspector-settings-slot" />
         </section>
 
         <section className="inspector-section">

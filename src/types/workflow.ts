@@ -2,7 +2,7 @@
  * Workflow-related TypeScript types for the App component and related hooks
  */
 
-import type { Node, Edge, Viewport, CoordinateExtent } from 'reactflow';
+import type { Node, Edge, Viewport, CoordinateExtent } from '@xyflow/react';
 
 // Re-export types from existing files to avoid conflicts
 export type { WorkflowTemplate, TemplateNode, TemplateEdge } from '../utils/workflowTemplates';
@@ -30,7 +30,6 @@ export interface NodeData {
   mediaType?: string;
   lastRunDurationMs?: number;
   lastRunAt?: number;
-  chipValues?: Record<string, string>;
   convertedSrc?: string;
   imageUrl?: string;
   label?: string;
@@ -51,12 +50,11 @@ export interface HandleDefinition {
 
 export interface WorkflowNode extends Node<NodeData> {
   className?: string;
-  parentNode?: string;
   parentId?: string;
   extent?: 'parent' | CoordinateExtent;
 }
 
-export interface EdgeData {
+export type EdgeData = {
   isProcessing?: boolean;
   edgeType?: string;
   showSourceGlow?: boolean;
@@ -65,7 +63,7 @@ export interface EdgeData {
   sourceNodeHeight?: number;
   targetNodeWidth?: number;
   targetNodeHeight?: number;
-}
+};
 
 export type WorkflowEdge = Edge<EdgeData>;
 

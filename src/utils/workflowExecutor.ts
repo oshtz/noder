@@ -1,132 +1,76 @@
 /**
- * Workflow Executor - Integration layer between DAG runner and event-based nodes
+ * Workflow Executor
  *
- * This module orchestrates workflow execution by:
- * 1. Using DAG runner for dependency ordering
- * 2. Triggering node execution via the existing event system
- * 3. Managing node state and progress
- * 4. Using schema-based input mapping for Replicate nodes
- * 5. Managing Replicate file uploads and cleanup
- * 6. Routing to OpenRouter or Replicate based on model provider
+ * Orchestrates a run over the node graph:
+ * 1. Orders nodes into dependency layers and runs each layer in parallel
+ * 2. Resolves each node's inputs from the outputs of the nodes feeding it
+ * 3. Hands generation nodes to the execution engine (src/engine), which
+ *    builds the provider request, reuses an existing output when the request
+ *    is unchanged, and otherwise runs it on the right provider
+ * 4. Reports progress, partial text, results and errors through callbacks
+ *
+ * Every way of running a node (Run workflow, Run node, pressing Enter in a
+ * node, retry) goes through `executeWorkflow`.
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import type { Edge, Node } from 'reactflow';
+import type { Edge, Node } from '@xyflow/react';
 import { buildDependencyGraph, topologicalSort, getNodeInputs } from './workflowRunner';
 import { HANDLE_TYPES } from '../constants/handleTypes';
-import {
-  fetchModelSchema,
-  buildReplicateInput,
-  getInputMapping,
-  type NormalizedSchema,
-} from './replicateSchemaCache';
-import { deleteFileFromReplicate } from './replicateFiles';
+import { isCacheValid, shouldUploadFile, uploadFileToReplicate } from './replicateFiles';
 import { emit } from './eventBus';
-import { chatCompletion } from '../api/openrouter';
-import { getApiKey } from '../api/settings';
+import { getEffectiveChipId } from './chips';
+import { getMediaPreview } from '../stores/useMediaPreviewStore';
+import { useSettingsStore } from '../stores/useSettingsStore';
+import { getReusableValues, getStoredValues, isLikelyExpired } from '../engine/cache';
+import { STOPPED_MESSAGE, getErrorMessage, isAbortError, normalizeError } from '../engine/errors';
+import { hashRequest } from '../engine/hash';
+import {
+  getOutputDataType,
+  isGenerationNode,
+  prepareNodeRequest,
+  resolveNodeProvider,
+  type GenerationNode,
+  type NodeInputItem,
+  type NodeInputs,
+} from '../engine/prepare';
+import { runPreparedRequest } from '../engine/providers';
+import type { GenerationKind } from '../engine/types';
+import {
+  publishLocalFiles,
+  type ConsumerNeeds,
+  type PublishedFile,
+  type UploadCache,
+} from '../engine/localMedia';
+import {
+  TOOL_DEFINITIONS,
+  buildToolJobs,
+  isToolNode,
+  numberFilename,
+  readAllLocal,
+  runToolJob,
+  type ToolNodeType,
+} from '../engine/tools';
+import {
+  clampListItems,
+  expandListInputs,
+  getSelectedIndex,
+  parseListText,
+  type ElementImage,
+  type ListSplitMode,
+} from '../engine/values';
 
 import { logger } from './logger';
+
 // =============================================================================
-// Provider Detection
+// Types
 // =============================================================================
 
-/** Known OpenRouter model providers (text/chat models) */
-const OPENROUTER_PROVIDERS = new Set([
-  'openai',
-  'anthropic',
-  'google',
-  'meta-llama',
-  'mistralai',
-  'deepseek',
-  'qwen',
-  'cohere',
-  'perplexity',
-  'openrouter',
-]);
-
-/** Known Replicate model owners (image/video/audio generation) */
-const REPLICATE_OWNERS = new Set([
-  'stability-ai',
-  'black-forest-labs',
-  'nightmareai',
-  'lucataco',
-  'cjwbw',
-  'minimax',
-  'fofr',
-  'zsxkib',
-  'tencentarc',
-  'meta',
-]);
-
-/**
- * Determine which API provider to use for a model
- */
-function getModelProvider(modelId: string): 'openrouter' | 'replicate' {
-  const [owner] = modelId.split('/');
-  const ownerLower = owner.toLowerCase();
-
-  // Check if it's a known OpenRouter provider
-  if (OPENROUTER_PROVIDERS.has(ownerLower)) {
-    return 'openrouter';
-  }
-
-  // Check if it's a known Replicate owner
-  if (REPLICATE_OWNERS.has(ownerLower)) {
-    return 'replicate';
-  }
-
-  // Default to Replicate for image/video/audio models (most common use case)
-  return 'replicate';
-}
-
-type PredictionStatus = 'succeeded' | 'failed' | 'canceled' | string;
-
-type Prediction = {
-  id: string;
-  status: PredictionStatus;
-  output?: unknown;
-  error?: string;
-};
-
-type PollProgress = {
-  attempts: number;
-  maxAttempts: number;
-  status: PredictionStatus;
-};
-
-type PollOptions = {
-  maxAttempts?: number;
-  intervalMs?: number;
-  onProgress?: (progress: PollProgress) => void;
-};
-
-type NodeInputItem = {
-  type?: string;
-  value?: unknown;
-  isChip?: boolean;
-  chipId?: string;
-};
-
-type NodeInputs = Record<string, NodeInputItem | NodeInputItem[]>;
-
-type NodeOutputs = Record<string, unknown>;
+export type NodeOutputs = Record<string, unknown>;
 
 type NodeData = Record<string, unknown> & {
   title?: string;
-  prompt?: string;
   model?: string;
-  systemPrompt?: string;
-  temperature?: number;
-  maxTokens?: number;
-  negativePrompt?: string;
-  width?: number;
-  height?: number;
-  numOutputs?: number;
-  imageUrl?: string;
-  scale?: number;
-  videoUrl?: string;
-  duration?: number;
-  fps?: number;
   url?: string;
   filename?: string;
   destinationFolder?: string;
@@ -134,302 +78,98 @@ type NodeData = Record<string, unknown> & {
   mediaPath?: string;
   replicateUrl?: string | null;
   replicateFileId?: string | null;
+  replicateExpiresAt?: string | null;
+  uploadedMediaPath?: string | null;
   content?: string;
   chipId?: string;
-  chipValues?: Record<string, string>;
 };
 
-type WorkflowNode = Node<NodeData> & { type: string };
+export type WorkflowNode = Node<NodeData> & { type: string };
 
-type WorkflowEdge = Edge;
+export type WorkflowEdge = Edge;
 
 type ExecutionContext = Record<string, unknown>;
 
-type CollectedInputs = {
-  text: string[];
-  image: string[];
-  video: string[];
-  audio: string[];
-};
-
-type InputMappingEntry = {
-  role?: string;
-  isArray?: boolean;
-};
-
-type InputMapping = {
-  image: InputMappingEntry[];
-  video: InputMappingEntry[];
-  audio: InputMappingEntry[];
-};
-
-type WorkflowProgress = {
+export type WorkflowProgress = {
   completed: number;
   total: number;
   percentage: number;
 };
 
-type ExecuteWorkflowOptions = {
+/** Why a node did not execute in this run. */
+export type NodeSkipReason = 'skipped' | 'cached' | 'reused' | 'stopped';
+
+export interface NodeCompleteMeta {
+  /** Hash of the provider request that produced the output. */
+  requestKey?: string;
+  /** For a list: the request hash of each item, in the order of the output values. */
+  itemKeys?: string[];
+  isList?: boolean;
+}
+
+/** How far a node that runs once per list item has come. */
+export type NodeItemProgress = { completed: number; total: number };
+
+export type ExecuteWorkflowOptions = {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   context?: ExecutionContext;
   onNodeStart?: (node: WorkflowNode) => void;
-  onNodeComplete?: (node: WorkflowNode, output: NodeOutputs) => void;
-  onNodeError?: (node: WorkflowNode, error: unknown) => void;
-  onNodeSkip?: (node: WorkflowNode, reason: string) => void;
+  onNodeComplete?: (node: WorkflowNode, output: NodeOutputs, meta: NodeCompleteMeta) => void;
+  onNodeError?: (node: WorkflowNode, error: Error) => void;
+  onNodeSkip?: (node: WorkflowNode, reason: NodeSkipReason) => void;
+  /** Text streamed so far for a text node that is still generating. */
+  onNodePartial?: (node: WorkflowNode, text: string) => void;
+  /** Data the run needs to store on a node (for example a fresh upload URL). */
+  onNodeDataPatch?: (node: WorkflowNode, patch: Record<string, unknown>) => void;
+  /** Items finished so far, for a node that runs once per list item. */
+  onNodeProgress?: (node: WorkflowNode, progress: NodeItemProgress) => void;
   onProgress?: (progress: WorkflowProgress) => void;
+  /** Aborting cancels in-flight provider requests and stops the run. */
+  signal?: AbortSignal;
   shouldStop?: () => boolean;
-  autoCleanup?: boolean;
   initialNodeOutputs?: Record<string, NodeOutputs>;
   skipNodeIds?: string[];
   continueOnError?: boolean;
+  /** Nodes that must generate again even if their request is unchanged. */
+  forceNodeIds?: string[];
+  /** Reuse a node's stored output when its request is unchanged (default true). */
+  reuseOutputs?: boolean;
+  /** Also reuse stored outputs that have no recorded request hash. */
+  reuseUnkeyedOutputs?: boolean;
+  /**
+   * If every generation node turned out to be unchanged, run them all again:
+   * someone pressing Run on an unchanged workflow wants new results.
+   */
+  rerunWhenUnchanged?: boolean;
 };
 
-type ExecuteWorkflowResult = {
+export type ExecuteWorkflowResult = {
   success: boolean;
   workflowId: string;
   duration: number;
   nodeOutputs: Record<string, NodeOutputs>;
   completedCount: number;
   skippedNodes: string[];
+  /** Generation nodes whose stored output was reused. */
+  reusedNodes: string[];
+  /** True when the run ended because it was stopped. */
+  stopped?: boolean;
   error?: string;
   errors?: unknown[];
 };
 
-function getErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) {
-    return error.message;
-  }
+// =============================================================================
+// Helpers
+// =============================================================================
 
-  if (typeof error === 'string' && error.trim()) {
-    return error;
-  }
-
-  if (error && typeof error === 'object') {
-    const record = error as Record<string, unknown>;
-    if (typeof record.message === 'string' && record.message.trim()) {
-      return record.message;
-    }
-    if (typeof record.error === 'string' && record.error.trim()) {
-      return record.error;
-    }
-
-    try {
-      const serialized = JSON.stringify(error);
-      if (serialized && serialized !== '{}') {
-        return serialized;
-      }
-    } catch {
-      // Fall through to the generic message below.
-    }
-  }
-
-  if (error !== null && error !== undefined) {
-    const message = String(error);
-    if (message && message !== '[object Object]') {
-      return message;
-    }
-  }
-
-  return 'Unknown error';
+/** The source handle each node type publishes its result on. */
+function getOutputHandleId(nodeType: string): string {
+  return nodeType === 'video' ? 'video-out' : 'out';
 }
 
-function normalizeError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(getErrorMessage(error));
-}
-
-/**
- * Poll a Replicate prediction until it completes or times out
- * @param {string} predictionId - The prediction ID to poll
- * @param {Object} options - Polling options
- * @param {number} options.maxAttempts - Maximum polling attempts (default: 120)
- * @param {number} options.intervalMs - Interval between polls in ms (default: 1000)
- * @param {Function} options.onProgress - Optional progress callback
- * @returns {Promise<Object>} The final prediction object
- */
-async function pollPrediction(
-  predictionId: string,
-  options: PollOptions = {}
-): Promise<Prediction> {
-  const { maxAttempts = 120, intervalMs = 1000, onProgress = null } = options;
-
-  let currentPrediction = await invoke<Prediction>('replicate_get_prediction', { predictionId });
-  let attempts = 0;
-
-  while (
-    currentPrediction.status !== 'succeeded' &&
-    currentPrediction.status !== 'failed' &&
-    currentPrediction.status !== 'canceled' &&
-    attempts < maxAttempts
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-    currentPrediction = await invoke<Prediction>('replicate_get_prediction', { predictionId });
-    attempts++;
-
-    if (onProgress && attempts % 10 === 0) {
-      onProgress({ attempts, maxAttempts, status: currentPrediction.status });
-    }
-  }
-
-  return currentPrediction;
-}
-
-/**
- * Handle the result of a completed Replicate prediction
- * @param {Object} prediction - The prediction object
- * @param {string} outputType - The expected output type (from HANDLE_TYPES)
- * @param {Object} metadata - Additional metadata to include in the result
- * @returns {Object} The formatted output result
- * @throws {Error} If prediction failed, was canceled, or timed out
- */
-function handlePredictionResult(
-  prediction: Prediction,
-  outputType: string,
-  metadata: Record<string, unknown> = {}
-): NodeOutputs {
-  if (prediction.status === 'succeeded') {
-    const output = prediction.output;
-    let result;
-
-    if (Array.isArray(output) && output.length > 0) {
-      // For text nodes, join array; for media, take first element
-      if (outputType === HANDLE_TYPES.TEXT.type) {
-        result = output.join('');
-      } else {
-        result = output[0];
-      }
-    } else if (typeof output === 'string') {
-      result = output;
-    } else {
-      if (outputType === HANDLE_TYPES.TEXT.type) {
-        result = JSON.stringify(output);
-      } else {
-        throw new Error('Unexpected output format');
-      }
-    }
-
-    return {
-      out: {
-        type: outputType,
-        value: result,
-        metadata: { ...metadata, predictionId: prediction.id },
-      },
-    };
-  } else if (prediction.status === 'failed') {
-    throw new Error(prediction.error || 'Prediction failed');
-  } else if (prediction.status === 'canceled') {
-    throw new Error('Prediction was canceled');
-  } else {
-    throw new Error('Prediction timed out');
-  }
-}
-
-/**
- * Create and poll a Replicate prediction until completion
- * @param {string} model - The model identifier
- * @param {Object} input - The input parameters for the model
- * @param {string} outputType - The expected output type (from HANDLE_TYPES)
- * @param {Object} options - Additional options
- * @param {number} options.maxAttempts - Maximum polling attempts
- * @param {Function} options.onProgress - Optional progress callback
- * @returns {Promise<Object>} The formatted output result
- */
-async function runReplicatePrediction(
-  model: string,
-  input: Record<string, unknown>,
-  outputType: string,
-  options: PollOptions = {}
-): Promise<NodeOutputs> {
-  const prediction = await invoke<Prediction>('replicate_create_prediction', { model, input });
-
-  const finalPrediction = await pollPrediction(prediction.id, {
-    maxAttempts: options.maxAttempts || 120,
-    onProgress: options.onProgress,
-  });
-
-  return handlePredictionResult(finalPrediction, outputType, { model });
-}
-
-/**
- * Run a text completion using OpenRouter
- */
-async function runOpenRouterCompletion(
-  model: string,
-  prompt: string,
-  options: {
-    systemPrompt?: string;
-    temperature?: number;
-    maxTokens?: number;
-    imageUrl?: string;
-  } = {}
-): Promise<NodeOutputs> {
-  const apiKey = await getApiKey('openrouter');
-
-  if (!apiKey) {
-    throw new Error('OpenRouter API key not configured. Please add it in Settings.');
-  }
-
-  // Build messages array
-  const messages: {
-    role: 'system' | 'user' | 'assistant';
-    content: string | Record<string, unknown>[];
-  }[] = [];
-
-  if (options.systemPrompt) {
-    messages.push({ role: 'system', content: options.systemPrompt });
-  }
-
-  // Handle multimodal input (text + image)
-  if (options.imageUrl) {
-    messages.push({
-      role: 'user',
-      content: [
-        { type: 'text', text: prompt },
-        { type: 'image_url', image_url: { url: options.imageUrl } },
-      ],
-    });
-  } else {
-    messages.push({ role: 'user', content: prompt });
-  }
-
-  logger.debug(`[Executor] Running OpenRouter completion`, { model, messages });
-
-  const response = await chatCompletion({
-    apiKey,
-    model,
-    messages: messages as unknown as Parameters<typeof chatCompletion>[0]['messages'],
-  });
-
-  const content = response?.choices?.[0]?.message?.content || '';
-
-  return {
-    out: {
-      type: HANDLE_TYPES.TEXT.type,
-      value: content,
-      metadata: { model, provider: 'openrouter' },
-    },
-  };
-}
-
-/**
- * Replace chip placeholders in a prompt string
- * Chips are identified by __CHIPID__ pattern and replaced with their values
- */
-function replaceChipPlaceholders(prompt: string, chipValues: Record<string, string>): string {
-  if (!prompt || !chipValues || Object.keys(chipValues).length === 0) {
-    return prompt;
-  }
-
-  let result = prompt;
-
-  // Replace each chip placeholder with its value
-  Object.entries(chipValues).forEach(([chipId, value]) => {
-    // Support both __CHIPID__ and __chipid__ patterns (case-insensitive)
-    const pattern = new RegExp(`__${chipId}__`, 'gi');
-    result = result.replace(pattern, value);
-  });
-
-  return result;
+function isHttpOrDataUrl(value: string): boolean {
+  return /^(https?:|data:)/i.test(value);
 }
 
 function toInputString(value: unknown): string {
@@ -439,882 +179,945 @@ function toInputString(value: unknown): string {
 }
 
 /**
- * Collect chip values from inputs and node data
- * Returns an object mapping chipId -> content
+ * `values` holds either the variants of one request (downstream nodes get the
+ * selected one) or, for a list, one result per item.
  */
-function collectChipValues(inputs: NodeInputs, nodeData: NodeData = {}): Record<string, string> {
-  const chipValues: Record<string, string> = {};
+function buildGenerationOutput(
+  node: WorkflowNode,
+  values: string[],
+  metadata: Record<string, unknown>,
+  options: { isList?: boolean; selectedIndex?: number } = {}
+): NodeOutputs {
+  const kind = node.type as GenerationKind;
+  const selected = options.isList ? 0 : (options.selectedIndex ?? 0);
+  return {
+    [getOutputHandleId(node.type)]: {
+      type: getOutputDataType(kind),
+      value: values[selected] ?? values[0] ?? '',
+      values,
+      ...(options.isList ? { isList: true } : {}),
+      metadata,
+    },
+  };
+}
 
-  // First, get chip values stored in node data (from real-time updates)
-  if (nodeData.chipValues) {
-    Object.assign(chipValues, nodeData.chipValues);
-  }
-
-  // Then collect from inputs (these take precedence)
-  Object.entries(inputs).forEach(([_handleId, data]) => {
-    if (Array.isArray(data)) {
-      data.forEach((item) => {
-        if (item?.isChip && item?.chipId) {
-          chipValues[item.chipId] = (item.value || '') as string;
-        }
-      });
-    } else if (data?.isChip && data?.chipId) {
-      chipValues[data.chipId] = (data.value || '') as string;
-    }
+/** Stored results of a list run, by the request hash of each item. */
+function getStoredItems(data: NodeData): Map<string, string> {
+  const items = new Map<string, string>();
+  const keys = data.outputItemKeys;
+  if (data.outputIsList !== true || !Array.isArray(keys)) return items;
+  const values = getStoredValues(data);
+  if (keys.length !== values.length) return items;
+  keys.forEach((key, index) => {
+    if (typeof key === 'string') items.set(key, values[index]);
   });
-
-  return chipValues;
+  return items;
 }
 
 /**
- * Execute Text node - routes to OpenRouter or Replicate based on model
+ * Items that finished in a list run which then failed on another item. They
+ * are kept for the next run of that node, so a retry only pays for what is
+ * still missing.
  */
-async function executeTextNode(
+const SALVAGE_TTL_MS = 45 * 60 * 1000;
+const salvagedItems = new Map<string, { at: number; values: Map<string, string> }>();
+
+export function clearSalvagedItems(): void {
+  salvagedItems.clear();
+}
+
+function getSalvagedItems(nodeId: string): Map<string, string> {
+  const entry = salvagedItems.get(nodeId);
+  if (!entry) return new Map();
+  if (Date.now() - entry.at > SALVAGE_TTL_MS) {
+    salvagedItems.delete(nodeId);
+    return new Map();
+  }
+  return entry.values;
+}
+
+/** How many items of a list are sent to a provider at the same time. */
+const LIST_CONCURRENCY = 3;
+
+async function runPool(
+  indexes: number[],
+  limit: number,
+  shouldContinue: () => boolean,
+  worker: (index: number) => Promise<void>
+): Promise<void> {
+  let next = 0;
+  const lanes = Array.from({ length: Math.min(limit, indexes.length) }, async () => {
+    while (next < indexes.length && shouldContinue()) {
+      const index = indexes[next++];
+      await worker(index);
+    }
+  });
+  await Promise.all(lanes);
+}
+
+const firstTextItem = (inputs: NodeInputs): NodeInputItem | undefined => {
+  for (const entry of Object.values(inputs)) {
+    for (const item of Array.isArray(entry) ? entry : [entry]) {
+      if (item && !item.isChip && item.type === 'text') return item;
+    }
+  }
+  return undefined;
+};
+
+/** List node: turns text (typed in, or written by a text node) into a list. */
+function executeListNode(
   node: WorkflowNode,
   inputs: NodeInputs,
-  _context: ExecutionContext
-): Promise<NodeOutputs> {
-  const collectedInputs = collectInputsByType(inputs);
-  const chipValues = collectChipValues(inputs, node.data);
+  onNodeDataPatch: (node: WorkflowNode, patch: Record<string, unknown>) => void
+): NodeOutputs {
+  const data = node.data;
+  const connected = firstTextItem(inputs);
+  const mode = (typeof data.mode === 'string' ? data.mode : 'auto') as ListSplitMode;
 
-  if (collectedInputs.video.length > 0 || collectedInputs.audio.length > 0) {
-    throw new Error('Text: video/audio inputs are not supported for this node.');
+  let items: string[];
+  if (connected?.isList && Array.isArray(connected.values)) {
+    items = connected.values.map(toInputString).filter(Boolean);
+  } else {
+    const source = connected ? toInputString(connected.value) : toInputString(data.items);
+    items = parseListText(source, mode);
   }
+  items = clampListItems(items, data.maxItems);
 
-  // Get base prompt and apply chip replacements
-  let prompt = getFirstInputValue(collectedInputs, 'text') || node.data.prompt || '';
-  prompt = replaceChipPlaceholders(prompt, chipValues);
-
-  if (!prompt.trim()) {
-    throw new Error('No prompt provided');
-  }
-
-  const model = node.data.model || 'meta/meta-llama-3-70b-instruct';
-  const provider = getModelProvider(model);
-
-  logger.debug(`[Executor] Running Text node ${node.id} via ${provider}`, { model, prompt });
-
-  // Route to the appropriate provider
-  if (provider === 'openrouter') {
-    return await runOpenRouterCompletion(model, prompt, {
-      systemPrompt: node.data.systemPrompt,
-      temperature: node.data.temperature,
-      maxTokens: node.data.maxTokens,
-      imageUrl: collectedInputs.image.length > 0 ? collectedInputs.image[0] : undefined,
-    });
-  }
-
-  // Replicate path
-  if (collectedInputs.image.length > 0) {
-    try {
-      const schema = await fetchModelSchema(model);
-      validateConnectedInputs(schema, collectedInputs, node, model);
-    } catch (error) {
-      if (
-        (error as Error)?.message?.includes('does not accept') ||
-        (error as Error)?.message?.includes('accepts a single')
-      ) {
-        throw error;
-      }
-      logger.warn(`[Executor] Skipping schema validation for ${model}:`, error);
-    }
-  }
-
-  const input: Record<string, unknown> = { prompt };
-  if (collectedInputs.image.length > 0) {
-    input.image = collectedInputs.image[0];
-  }
-
-  if (node.data.systemPrompt && (node.data.systemPrompt as string).trim()) {
-    input.system_prompt = node.data.systemPrompt;
-  }
-  if (node.data.temperature !== undefined) {
-    input.temperature = node.data.temperature;
-  }
-  if (node.data.maxTokens) {
-    input.max_tokens = node.data.maxTokens;
-  }
-
-  return await runReplicatePrediction(model, input, HANDLE_TYPES.TEXT.type);
-}
-/**
- * Collect inputs by data type from node inputs
- * Handles both single connections and arrays of connections
- * NOTE: Chip inputs are excluded - they are only used for placeholder replacement
- */
-function collectInputsByType(inputs: NodeInputs): CollectedInputs {
-  const collected: CollectedInputs = {
-    text: [],
-    image: [],
-    video: [],
-    audio: [],
-  };
-
-  Object.entries(inputs).forEach(([_handleId, data]) => {
-    if (Array.isArray(data)) {
-      // Multiple connections to same handle
-      data.forEach((item) => {
-        // Skip chip inputs - they're handled separately for placeholder replacement
-        if (item?.isChip) return;
-
-        const inputType = item?.type as keyof CollectedInputs | undefined;
-        if (inputType && inputType in collected) {
-          collected[inputType].push(toInputString(item.value));
-        }
-      });
-    } else if (data) {
-      // Skip chip inputs - they're handled separately for placeholder replacement
-      if (data.isChip) return;
-
-      // Single connection
-      const inputType = data.type as keyof CollectedInputs | undefined;
-      if (inputType && inputType in collected) {
-        collected[inputType].push(toInputString(data.value));
-      }
-    }
-  });
-
-  return collected;
-}
-
-function getFirstInputValue(collectedInputs: CollectedInputs, type: keyof CollectedInputs): string {
-  return collectedInputs[type]?.[0] || '';
-}
-
-function validateConnectedInputs(
-  schema: unknown,
-  connectedInputs: CollectedInputs,
-  node: WorkflowNode,
-  modelId: string
-): void {
-  const mapping = getInputMapping(schema as NormalizedSchema) as InputMapping;
-  const unsupported: string[] = [];
-
-  // style_reference and img2img fields are supported (inpainting not yet implemented)
-  const usableImageFields = mapping.image.filter(
-    (f) => f.role === 'style_reference' || f.role === 'img2img'
-  );
-  const supportsImage = usableImageFields.length > 0;
-
-  if (connectedInputs.image?.length && !supportsImage) {
-    // Check if model only has inpainting fields
-    const hasPrimaryOnly = mapping.image.some((f) => f.role === 'primary');
-    if (hasPrimaryOnly) {
-      logger.warn(
-        `[Executor] Image connected to model "${modelId}" but model only supports inpainting (not yet implemented). Image will be ignored.`
-      );
-    } else {
-      unsupported.push('image');
-    }
-  }
-  if (connectedInputs.video?.length && mapping.video.length === 0) {
-    unsupported.push('video');
-  }
-  if (connectedInputs.audio?.length && mapping.audio.length === 0) {
-    unsupported.push('audio');
-  }
-
-  if (unsupported.length) {
-    const nodeLabel = node?.data?.title || node?.type || 'Node';
+  if (items.length === 0) {
     throw new Error(
-      `${nodeLabel}: model "${modelId}" does not accept ${unsupported.join(', ')} inputs.`
+      connected
+        ? 'List: the connected text has no items. Use one item per line, or a JSON array.'
+        : 'List: add items, one per line, or connect a text node.'
     );
   }
 
-  const checkSingleInput = (type: keyof CollectedInputs, entries: InputMappingEntry[]) => {
-    const count = connectedInputs[type]?.length || 0;
-    if (!count || !entries.length) return;
-    const supportsArray = entries.some((entry) => entry.isArray);
-    if (!supportsArray && count > 1) {
-      const nodeLabel = node?.data?.title || node?.type || 'Node';
-      throw new Error(
-        `${nodeLabel}: model "${modelId}" accepts a single ${type} input, but ${count} are connected.`
-      );
-    }
-  };
+  // The items are shown on the node, so it is clear what the list became.
+  if (connected) onNodeDataPatch(node, { resolvedItems: items });
 
-  // Only check usable image fields (style_reference and img2img)
-  checkSingleInput('image', usableImageFields);
-  checkSingleInput('video', mapping.video);
-  checkSingleInput('audio', mapping.audio);
+  const template = typeof data.template === 'string' ? data.template.trim() : '';
+  const values =
+    template && template.includes('{item}')
+      ? items.map((item, index) =>
+          // One pass, so braces inside an item are left as they were written.
+          template.replace(/\{(item|index)\}/g, (_, key: string) =>
+            key === 'item' ? item : String(index + 1)
+          )
+        )
+      : items;
+
+  return {
+    out: { type: HANDLE_TYPES.TEXT.type, value: values[0], values, isList: true },
+  };
+}
+
+/** Element node: a named character, product or style with reference images. */
+async function executeElementNode(
+  node: WorkflowNode,
+  inputs: NodeInputs,
+  needs: ConsumerNeeds,
+  onNodeDataPatch: (node: WorkflowNode, patch: Record<string, unknown>) => void
+): Promise<NodeOutputs> {
+  const data = node.data;
+  const name = toInputString(data.name).trim();
+  const description = toInputString(data.description).trim();
+  const images: ElementImage[] = [];
+
+  // Images of the element that were generated or loaded elsewhere on the canvas.
+  Object.values(inputs).forEach((entry) => {
+    (Array.isArray(entry) ? entry : [entry]).forEach((item) => {
+      if (!item || item.isChip || item.type !== 'image') return;
+      const values = item.isList && Array.isArray(item.values) ? item.values : [item.value];
+      const portables = item.isList ? item.portableValues || [] : [item.portableValue];
+      values.forEach((value, index) => {
+        const url = toInputString(value);
+        if (!url) return;
+        const portable = toInputString(portables[index]);
+        images.push({ value: url, ...(portable ? { portableValue: portable } : {}) });
+      });
+    });
+  });
+
+  const ownImages = (Array.isArray(data.images) ? data.images : []).filter(
+    (image): image is string => typeof image === 'string' && image.trim() !== ''
+  );
+  if (ownImages.length > 0) {
+    const cache = (
+      data.uploads && typeof data.uploads === 'object' ? data.uploads : {}
+    ) as UploadCache;
+    const { files, uploads } = await publishLocalFiles(ownImages, 'image', needs, cache);
+    if (uploads) onNodeDataPatch(node, { uploads });
+    files.forEach((file) => {
+      if (!file.value) return;
+      images.push({
+        value: file.value,
+        ...(file.portableValue ? { portableValue: file.portableValue } : {}),
+      });
+    });
+  }
+
+  if (!name && !description && images.length === 0) {
+    throw new Error('Element: add a name, a description or a reference image.');
+  }
+
+  return {
+    out: { type: 'element', value: description || name, name, description, images },
+  };
 }
 
 /**
- * Execute Replicate Image node with schema-based input mapping
+ * Media node: publish the file in a form the consuming provider can read.
+ * Replicate reads its own file URLs; every other provider needs an http or
+ * data URL.
  */
-async function executeImageNode(
+async function executeMediaNode(
   node: WorkflowNode,
-  inputs: NodeInputs,
-  _context: ExecutionContext
+  onNodeDataPatch: (node: WorkflowNode, patch: Record<string, unknown>) => void,
+  needsPortableValue: boolean
 ): Promise<NodeOutputs> {
-  const model = node.data.model || 'black-forest-labs/flux-2-klein-4b';
-  const connectedInputs = collectInputsByType(inputs);
-  const chipValues = collectChipValues(inputs, node.data);
+  const data = node.data;
+  const mediaType = data.mediaType || 'image';
+  const mediaPath = data.mediaPath || '';
+  const isLocalFile = shouldUploadFile(mediaPath);
+  // An upload only stands in for a local file; a URL is used as it is.
+  let replicateUrl = isLocalFile ? data.replicateUrl || null : null;
 
-  logger.debug(`[Executor] Running Replicate Image node ${node.id}`, { model });
+  if (isLocalFile) {
+    const cacheValid = await isCacheValid(
+      {
+        replicateUrl,
+        replicateExpiresAt: data.replicateExpiresAt || null,
+        uploadedMediaPath: data.uploadedMediaPath || null,
+      },
+      mediaPath,
+      false
+    );
 
-  let schema: NormalizedSchema;
-
-  try {
-    schema = await fetchModelSchema(model);
-  } catch (schemaError) {
-    // Fallback to manual input building if schema fetch fails
-    logger.warn(`[Executor] Schema fetch failed, using fallback:`, schemaError);
-
-    if (connectedInputs.video.length > 0 || connectedInputs.audio.length > 0) {
-      throw new Error('Image Generation: video/audio inputs are not supported for this node.');
-    }
-
-    let prompt = getFirstInputValue(connectedInputs, 'text') || node.data.prompt || '';
-    // Apply chip replacements in fallback mode
-    prompt = replaceChipPlaceholders(prompt, chipValues);
-
-    if (!prompt.trim()) {
-      throw new Error('No prompt provided');
-    }
-
-    const input: Record<string, unknown> = { prompt };
-
-    if (connectedInputs.image.length > 0) {
-      if (connectedInputs.image.length === 1) {
-        input.image = connectedInputs.image[0];
-      } else {
-        input.image_input = connectedInputs.image;
+    if (!cacheValid) {
+      replicateUrl = null;
+      if (useSettingsStore.getState().replicateApiKey) {
+        try {
+          const upload = await uploadFileToReplicate(
+            mediaPath,
+            mediaType as 'image' | 'video' | 'audio'
+          );
+          replicateUrl = upload.url;
+          onNodeDataPatch(node, {
+            replicateFileId: upload.id,
+            replicateUrl: upload.url,
+            replicateExpiresAt: upload.expiresAt,
+            uploadedMediaPath: mediaPath,
+          });
+        } catch (error) {
+          logger.warn(`[Executor] Could not upload media for node ${node.id}:`, error);
+        }
       }
     }
+  }
 
-    let negativePrompt = node.data.negativePrompt || '';
-    negativePrompt = replaceChipPlaceholders(negativePrompt, chipValues);
-    if (negativePrompt.trim()) {
-      input.negative_prompt = negativePrompt;
+  let portableValue: string | undefined;
+  if (isHttpOrDataUrl(mediaPath)) {
+    portableValue = mediaPath;
+  } else if (getMediaPreview(node.id)) {
+    portableValue = getMediaPreview(node.id) as string;
+  } else if (mediaPath && (!replicateUrl || needsPortableValue)) {
+    try {
+      portableValue = await invoke<string>('read_file_as_base64', { filePath: mediaPath });
+    } catch (error) {
+      logger.warn(`[Executor] Could not read media file for node ${node.id}:`, error);
     }
-    if (node.data.width) {
-      input.width = node.data.width;
-    }
-    if (node.data.height) {
-      input.height = node.data.height;
-    }
-    if (node.data.numOutputs) {
-      input.num_outputs = node.data.numOutputs;
-    }
-
-    return await runReplicatePrediction(model, input, HANDLE_TYPES.IMAGE.type);
   }
 
-  logger.debug(`[Executor] Connected inputs:`, connectedInputs);
+  const handleTypeKey = mediaType.toUpperCase() as keyof typeof HANDLE_TYPES;
+  const handleType = HANDLE_TYPES[handleTypeKey]?.type || HANDLE_TYPES.IMAGE.type;
 
-  validateConnectedInputs(schema, connectedInputs, node, model);
-
-  // Apply chip replacements to text inputs
-  if (connectedInputs.text.length > 0) {
-    connectedInputs.text = connectedInputs.text.map((text) =>
-      replaceChipPlaceholders(text, chipValues)
-    );
-  }
-
-  // Also apply chip replacements to node data prompt
-  const nodeDataWithChips = { ...node.data };
-  if (nodeDataWithChips.prompt) {
-    nodeDataWithChips.prompt = replaceChipPlaceholders(nodeDataWithChips.prompt, chipValues);
-  }
-  if (nodeDataWithChips.negativePrompt) {
-    nodeDataWithChips.negativePrompt = replaceChipPlaceholders(
-      nodeDataWithChips.negativePrompt,
-      chipValues
-    );
-  }
-
-  // Build input using schema
-  const input = buildReplicateInput(schema, connectedInputs, nodeDataWithChips) as Record<
-    string,
-    unknown
-  >;
-
-  logger.debug(`[Executor] Built input from schema:`, input);
-  logger.debug(`[Executor] Image input URL (if any):`, input.image || 'no image');
-
-  return await runReplicatePrediction(model, input, HANDLE_TYPES.IMAGE.type);
-}
-/**
- * Execute Replicate Upscaler node
- */
-async function executeUpscalerNode(
-  node: WorkflowNode,
-  inputs: NodeInputs,
-  _context: ExecutionContext
-): Promise<NodeOutputs> {
-  const model = node.data.model || 'nightmareai/real-esrgan';
-  const connectedInputs = collectInputsByType(inputs);
-  const fallbackImage = node.data.imageUrl ? node.data.imageUrl.trim() : '';
-
-  if (connectedInputs.image.length === 0 && fallbackImage) {
-    connectedInputs.image = [fallbackImage];
-  }
-
-  if (connectedInputs.image.length === 0) {
-    throw new Error('Upscaler: connect an image or provide an image URL.');
-  }
-
-  logger.debug(`[Executor] Running Replicate Upscaler node ${node.id}`, { model });
-
-  try {
-    const schema = await fetchModelSchema(model);
-
-    logger.debug(`[Executor] Connected inputs:`, connectedInputs);
-
-    validateConnectedInputs(schema, connectedInputs, node, model);
-
-    const input = buildReplicateInput(
-      schema,
-      connectedInputs,
-      node.data as Record<string, unknown>
-    ) as Record<string, unknown>;
-
-    logger.debug(`[Executor] Built input from schema:`, input);
-
-    return await runReplicatePrediction(model, input, HANDLE_TYPES.IMAGE.type);
-  } catch (schemaError) {
-    logger.warn(`[Executor] Upscaler schema fetch failed, using fallback:`, schemaError);
-
-    if (connectedInputs.video.length > 0 || connectedInputs.audio.length > 0) {
-      throw new Error('Upscaler: video/audio inputs are not supported for this node.');
-    }
-
-    const input: Record<string, unknown> = { image: connectedInputs.image[0] };
-    const prompt = getFirstInputValue(connectedInputs, 'text') || node.data.prompt || '';
-    if (prompt.trim()) {
-      input.prompt = prompt;
-    }
-    if (node.data.scale) {
-      input.scale = node.data.scale;
-    }
-
-    return await runReplicatePrediction(model, input, HANDLE_TYPES.IMAGE.type);
-  }
-}
-
-/**
- * Execute Replicate Video node with schema-based input mapping
- * Supports video upscaling and generation models
- */
-async function executeVideoNode(
-  node: WorkflowNode,
-  inputs: NodeInputs,
-  _context: ExecutionContext
-): Promise<NodeOutputs> {
-  const model = node.data.model || 'minimax/video-01';
-  const connectedInputs = collectInputsByType(inputs);
-  const chipValues = collectChipValues(inputs, node.data);
-
-  logger.debug(`[Executor] Running Replicate Video node ${node.id}`, { model, connectedInputs });
-
-  // Add fallback video URL from node data if available
-  const fallbackVideo = node.data.videoUrl ? node.data.videoUrl.trim() : '';
-  if (connectedInputs.video.length === 0 && fallbackVideo) {
-    connectedInputs.video = [fallbackVideo];
-  }
-
-  // Add fallback image URL from node data if available
-  const fallbackImage = node.data.imageUrl ? node.data.imageUrl.trim() : '';
-  if (connectedInputs.image.length === 0 && fallbackImage) {
-    connectedInputs.image = [fallbackImage];
-  }
-
-  // Apply chip replacements to text inputs
-  if (connectedInputs.text.length > 0) {
-    connectedInputs.text = connectedInputs.text.map((text) =>
-      replaceChipPlaceholders(text, chipValues)
-    );
-  }
-
-  // Check if we have a prompt or media input (some models require either/or)
-  const hasPrompt =
-    connectedInputs.text.length > 0 || (node.data.prompt && node.data.prompt.trim());
-  const hasMediaInput = connectedInputs.image.length > 0 || connectedInputs.video.length > 0;
-
-  if (!hasPrompt && !hasMediaInput) {
-    throw new Error('Video: provide a prompt or connect a video/image input');
-  }
-
-  try {
-    // Fetch model schema for validation and input building
-    const schema = await fetchModelSchema(model);
-
-    logger.debug(`[Executor] Connected inputs:`, connectedInputs);
-
-    // Validate connected inputs against schema
-    validateConnectedInputs(schema, connectedInputs, node, model);
-
-    // Apply chip replacements to node data prompt
-    const nodeDataWithChips = { ...node.data };
-    if (nodeDataWithChips.prompt) {
-      nodeDataWithChips.prompt = replaceChipPlaceholders(nodeDataWithChips.prompt, chipValues);
-    }
-
-    // Build input using schema
-    const input = buildReplicateInput(schema, connectedInputs, nodeDataWithChips) as Record<
-      string,
-      unknown
-    >;
-
-    logger.debug(`[Executor] Built input from schema:`, input);
-
-    return await runReplicatePrediction(model, input, HANDLE_TYPES.VIDEO.type, {
-      maxAttempts: 300,
-      onProgress: ({ attempts, status }) => {
-        logger.debug(`[Executor] Polling attempt ${attempts}:`, status);
+  return {
+    out: {
+      type: handleType,
+      value: replicateUrl || mediaPath,
+      ...(portableValue ? { portableValue } : {}),
+      metadata: {
+        isReplicateUrl: !!replicateUrl,
+        localPath: mediaPath,
       },
-    });
-  } catch (schemaError) {
-    // Fallback to manual input building if schema fetch fails
-    logger.warn(`[Executor] Video schema fetch failed, using fallback:`, schemaError);
-
-    if (connectedInputs.audio.length > 0) {
-      throw new Error('Video: audio inputs are not supported for this node.');
-    }
-
-    let prompt = getFirstInputValue(connectedInputs, 'text') || node.data.prompt || '';
-    // Apply chip replacements in fallback mode
-    prompt = replaceChipPlaceholders(prompt, chipValues);
-
-    // Build fallback input
-    const input: Record<string, unknown> = {};
-
-    if ((prompt as string).trim()) {
-      input.prompt = prompt;
-    }
-
-    if (connectedInputs.video.length > 0) {
-      input.video = connectedInputs.video[0];
-    }
-
-    if (connectedInputs.image.length > 0) {
-      input.image = connectedInputs.image[0];
-    }
-
-    if (node.data.duration) {
-      input.duration = node.data.duration;
-    }
-    if (node.data.fps) {
-      input.fps = node.data.fps;
-    }
-
-    // Validate we have at least one input
-    if (Object.keys(input).length === 0) {
-      throw new Error('No valid input for video generation');
-    }
-
-    logger.debug(`[Executor] Using fallback input:`, input);
-
-    return await runReplicatePrediction(model, input, HANDLE_TYPES.VIDEO.type, {
-      maxAttempts: 300,
-      onProgress: ({ attempts, status }) => {
-        logger.debug(`[Executor] Polling attempt ${attempts}:`, status);
-      },
-    });
-  }
-}
-/**
- * Execute Replicate Audio node
- */
-async function executeAudioNode(
-  node: WorkflowNode,
-  inputs: NodeInputs,
-  _context: ExecutionContext
-): Promise<NodeOutputs> {
-  const collectedInputs = collectInputsByType(inputs);
-  const chipValues = collectChipValues(inputs, node.data);
-
-  if (
-    collectedInputs.image.length > 0 ||
-    collectedInputs.video.length > 0 ||
-    collectedInputs.audio.length > 0
-  ) {
-    throw new Error('Audio Generation: only text prompt inputs are supported.');
-  }
-
-  let prompt = getFirstInputValue(collectedInputs, 'text') || node.data.prompt || '';
-  // Apply chip replacements
-  prompt = replaceChipPlaceholders(prompt, chipValues);
-
-  if (!prompt.trim()) {
-    throw new Error('No prompt provided');
-  }
-
-  const model = node.data.model || 'meta/musicgen';
-
-  logger.debug(`[Executor] Running Replicate Audio node ${node.id}`, { model, prompt });
-
-  const input: Record<string, unknown> = { prompt };
-
-  if (node.data.duration) {
-    input.duration = node.data.duration;
-  }
-  if (node.data.temperature !== undefined) {
-    input.temperature = node.data.temperature;
-  }
-
-  return await runReplicatePrediction(model, input, HANDLE_TYPES.AUDIO.type, { maxAttempts: 180 });
+    },
+  };
 }
 
-/**
- * Execute Save Media node
- */
-async function executeSaveMediaNode(
-  node: WorkflowNode,
-  inputs: NodeInputs,
-  _context: ExecutionContext
-): Promise<NodeOutputs> {
-  // Debug logging
-  logger.debug('[Executor] SaveMediaNode inputs:', inputs);
-  logger.debug('[Executor] SaveMediaNode node.data:', node.data);
+async function executeSaveMediaNode(node: WorkflowNode, inputs: NodeInputs): Promise<NodeOutputs> {
+  let sources: string[] = [];
 
-  // Get URL from any connected input handle or node data
-  // Check all possible input handles: file-in, image-in, video-in, text-in, etc.
-  let url = node.data.url || '';
-
-  // Try to find URL from any input
-  for (const [handleId, inputData] of Object.entries(inputs)) {
-    const inputValue = (inputData as NodeInputItem)?.value;
-    if (inputValue) {
-      url = toInputString(inputValue);
-      logger.debug(`[Executor] SaveMediaNode found input from handle: ${handleId}`);
+  for (const inputData of Object.values(inputs)) {
+    const item = (Array.isArray(inputData) ? inputData[0] : inputData) as NodeInputItem | undefined;
+    if (item?.value) {
+      // A list is saved whole; a file on this machine is copied rather than downloaded.
+      sources = readAllLocal(item);
       break;
     }
   }
 
-  logger.debug('[Executor] SaveMediaNode extracted URL:', url);
-
-  if (!url || !url.trim()) {
+  if (sources.length === 0 && node.data.url && node.data.url.trim()) {
+    sources = [node.data.url.trim()];
+  }
+  if (sources.length === 0) {
     throw new Error('No file URL to save. Connect a media output or enter a URL.');
   }
 
   const filename = node.data.filename ? node.data.filename.trim() : null;
   const destinationFolder = node.data.destinationFolder ? node.data.destinationFolder.trim() : null;
 
-  logger.debug(`[Executor] Saving media file from URL:`, { url, filename, destinationFolder });
-
   try {
-    const savedPath = await invoke<string>('download_and_save_file', {
-      url: url.trim(),
-      filename,
-      destinationFolder,
-    });
-
-    logger.debug(`[Executor] File saved successfully:`, savedPath);
+    const savedPaths: string[] = [];
+    for (const [index, source] of sources.entries()) {
+      savedPaths.push(
+        await invoke<string>('download_and_save_file', {
+          url: source.trim(),
+          filename: filename && sources.length > 1 ? numberFilename(filename, index) : filename,
+          destinationFolder,
+        })
+      );
+    }
 
     return {
       'success-out': {
         type: HANDLE_TYPES.TEXT.type,
-        value: savedPath,
+        value: savedPaths[0],
+        ...(savedPaths.length > 1 ? { values: savedPaths } : {}),
         success: true,
         timestamp: new Date().toISOString(),
       },
     };
   } catch (error) {
     logger.error(`[Executor] Error saving file:`, error);
-    throw new Error(`Failed to save file: ${(error as Error)?.message || error}`);
+    throw new Error(`Failed to save file: ${getErrorMessage(error)}`);
   }
 }
-/**
- * Execute a single node based on its type
- */
-async function executeNode(
+
+/** Nodes that do not call a provider. */
+async function executePassiveNode(
   node: WorkflowNode,
   inputs: NodeInputs,
-  context: ExecutionContext
+  onNodeDataPatch: (node: WorkflowNode, patch: Record<string, unknown>) => void,
+  consumerNeeds: (node: WorkflowNode) => ConsumerNeeds,
+  isConsumed: (node: WorkflowNode) => boolean
 ): Promise<NodeOutputs> {
-  const { type, data } = node;
+  const data = node.data || {};
 
-  switch (type) {
-    case 'text':
-      return await executeTextNode(node, inputs, context);
-
-    case 'image':
-      return await executeImageNode(node, inputs, context);
-
-    case 'upscaler':
-      return await executeUpscalerNode(node, inputs, context);
-
-    case 'video':
-      return await executeVideoNode(node, inputs, context);
-
-    case 'audio':
-      return await executeAudioNode(node, inputs, context);
+  switch (node.type) {
+    case 'media':
+      // Better to stop here than to let the next node run without its file.
+      if (!toInputString(data.mediaPath).trim() && isConsumed(node)) {
+        throw new Error('Media: choose a file. The nodes connected to it need one.');
+      }
+      return executeMediaNode(node, onNodeDataPatch, consumerNeeds(node).portable);
 
     case 'save-media':
-      return await executeSaveMediaNode(node, inputs, context);
+      return executeSaveMediaNode(node, inputs);
 
-    case 'media': {
-      // Media node outputs the Replicate URL if uploaded, otherwise local path
-      const mediaType = data.mediaType || 'image';
-      const mediaPath = data.mediaPath || '';
-      const replicateUrl = data.replicateUrl || null;
+    case 'list':
+      return executeListNode(node, inputs, onNodeDataPatch);
 
-      // Prefer Replicate URL for remote consumption, fallback to local path
-      const outputValue = replicateUrl || mediaPath;
-
-      logger.debug(`[Executor] Media node ${node.id} output:`, {
-        mediaType,
-        localPath: mediaPath,
-        replicateUrl,
-        outputValue,
-      });
-
-      const handleTypeKey = mediaType.toUpperCase() as keyof typeof HANDLE_TYPES;
-      const handleType = HANDLE_TYPES[handleTypeKey]?.type || HANDLE_TYPES.IMAGE.type;
-
-      return {
-        out: {
-          type: handleType,
-          value: outputValue,
-          metadata: {
-            isReplicateUrl: !!replicateUrl,
-            localPath: mediaPath,
-          },
-        },
-      };
-    }
+    case 'element':
+      return executeElementNode(node, inputs, consumerNeeds(node), onNodeDataPatch);
 
     case 'display-text':
     case 'markdown':
-      // These nodes just receive input, no execution needed
+      // These nodes only receive input.
       return { received: true };
 
-    case 'chip': {
-      // Chip nodes output their content with chip metadata for placeholder replacement
-      const chipContent = data.content || '';
-      const chipId = data.chipId || node.id;
-
-      logger.debug(`[Executor] Chip node ${node.id} output:`, { chipId, content: chipContent });
-
+    case 'chip':
+      // Chips publish their content with the id used for __CHIP__ placeholders.
       return {
         out: {
           type: HANDLE_TYPES.TEXT.type,
-          value: chipContent,
-          chipId: chipId,
+          value: data.content || '',
+          chipId: getEffectiveChipId(node.id, data.chipId),
           isChip: true,
         },
       };
-    }
 
     default:
-      logger.warn(`[Executor] Unknown node type: ${type}`);
+      logger.warn(`[Executor] Unknown node type: ${node.type}`);
       return { passthrough: true };
   }
 }
 
+/** A list of texts reads as one numbered text in a display node. */
+function describeListForDisplay(payload: NodeInputItem): NodeInputItem {
+  if (!payload.isList || payload.type !== 'text' || !Array.isArray(payload.values)) return payload;
+  return {
+    ...payload,
+    value: payload.values
+      .map((value, index) => `${index + 1}. ${toInputString(value)}`)
+      .join('\n\n'),
+  };
+}
+
 /**
- * Dispatch output to connected nodes via events
+ * Tell downstream nodes about a new output so they can update live.
  */
 function dispatchNodeOutput(nodeId: string, outputs: NodeOutputs, edges: WorkflowEdge[]): void {
-  Object.entries(outputs).forEach(([handleId, output]) => {
-    const outgoingEdges = edges.filter((e) => e.source === nodeId && e.sourceHandle === handleId);
+  const isPayload = (value: unknown): boolean =>
+    !!value && typeof value === 'object' && 'value' in (value as object);
+  const payloads = Object.values(outputs).filter(isPayload);
 
-    outgoingEdges.forEach((edge) => {
-      emit('nodeContentChanged', {
-        sourceId: nodeId,
-        targetId: edge.target,
-        sourceHandle: edge.sourceHandle,
-        targetHandle: edge.targetHandle,
-        content: output,
-      });
+  edges.forEach((edge) => {
+    if (edge.source !== nodeId) return;
+
+    // Same lookup as getNodeInputs: the edge's handle, or the node's only
+    // output when an older workflow names the handle differently.
+    const named = outputs[edge.sourceHandle || 'default'] ?? outputs.default;
+    const payload = isPayload(named) ? named : payloads.length === 1 ? payloads[0] : undefined;
+    if (payload === undefined) return;
+    const content = describeListForDisplay(payload as NodeInputItem);
+
+    emit('nodeContentChanged', {
+      sourceId: nodeId,
+      targetId: edge.target,
+      sourceHandle: edge.sourceHandle,
+      targetHandle: edge.targetHandle,
+      content,
     });
   });
 }
 
-/**
- * Clean up uploaded Replicate files after workflow execution
- */
-async function cleanupWorkflowFiles(nodes: WorkflowNode[]): Promise<void> {
-  logger.debug('[Executor] Cleaning up Replicate files...');
+/** The given nodes and every node that depends on one of them. */
+function collectDependentNodeIds(
+  roots: WorkflowNode[],
+  graph: Record<string, { targetId: string }[]>
+): Set<string> {
+  const collected = new Set<string>();
+  const queue = roots.map((node) => node.id);
 
-  const mediaNodes = nodes.filter((node) => node.type === 'media');
-  const cleanupPromises = mediaNodes
-    .filter((node) => node.data.replicateFileId)
-    .map(async (node) => {
-      try {
-        logger.debug(
-          `[Executor] Cleaning up file for node ${node.id}: ${node.data.replicateFileId}`
-        );
-        await deleteFileFromReplicate(node.data.replicateFileId);
-        // Clear the file info from node data
-        node.data.replicateFileId = null;
-        node.data.replicateUrl = null;
-      } catch (error) {
-        logger.warn(`[Executor] Failed to cleanup file for node ${node.id}:`, error);
-      }
-    });
+  while (queue.length > 0) {
+    const nodeId = queue.pop() as string;
+    if (collected.has(nodeId)) continue;
+    collected.add(nodeId);
+    (graph[nodeId] || []).forEach((dependent) => queue.push(dependent.targetId));
+  }
 
-  await Promise.allSettled(cleanupPromises);
-  logger.debug('[Executor] Cleanup complete');
+  return collected;
 }
-/**
- * Execute workflow using DAG-based orchestration
- */
-export async function executeWorkflow({
-  nodes,
-  edges,
-  context = {},
-  onNodeStart = () => {},
-  onNodeComplete = () => {},
-  onNodeError = () => {},
-  onNodeSkip = () => {},
-  onProgress = () => {},
-  shouldStop = () => false,
-  autoCleanup = true,
-  initialNodeOutputs = {},
-  skipNodeIds = [],
-  continueOnError = false,
-}: ExecuteWorkflowOptions): Promise<ExecuteWorkflowResult> {
+
+/** Nodes that write outside the app, and every node that depends on one. */
+function collectDeferredNodeIds(
+  nodes: WorkflowNode[],
+  graph: Record<string, { targetId: string }[]>
+): Set<string> {
+  return collectDependentNodeIds(
+    nodes.filter((node) => node.type === 'save-media'),
+    graph
+  );
+}
+
+/** Nodes whose result is made by a model or a tool, and stored for reuse. */
+function producesResults(node: WorkflowNode): boolean {
+  return isGenerationNode(node) || isToolNode(node);
+}
+
+function buildToolOutput(
+  type: 'image' | 'video',
+  files: PublishedFile[],
+  isList: boolean
+): NodeOutputs {
+  const first = files[0];
+  const hasPortable = files.some((file) => file.portableValue);
+  return {
+    out: {
+      type,
+      value: first?.value ?? '',
+      ...(first?.portableValue ? { portableValue: first.portableValue } : {}),
+      ...(first?.localValue ? { localValue: first.localValue } : {}),
+      ...(isList
+        ? {
+            isList: true,
+            values: files.map((file) => file.value),
+            localValues: files.map((file) => file.localValue ?? file.value),
+            ...(hasPortable
+              ? { portableValues: files.map((file) => file.portableValue ?? file.value) }
+              : {}),
+          }
+        : {}),
+      metadata: { localPath: first?.localValue ?? first?.value ?? '' },
+    },
+  };
+}
+
+/** True when every stored tool output is still on disk. */
+async function filesExist(paths: string[]): Promise<boolean> {
+  try {
+    const found = await invoke<boolean[]>('media_files_exist', { paths });
+    return Array.isArray(found) && found.length === paths.length && found.every(Boolean);
+  } catch (error) {
+    logger.warn('[Executor] Could not check stored tool outputs:', error);
+    return false;
+  }
+}
+
+type NodeRunResult =
+  | { nodeId: string; success: true }
+  | { nodeId: string; success: false; error: Error }
+  | { nodeId: string; skipped: true; cached?: boolean; stopped?: boolean };
+
+// =============================================================================
+// Execute
+// =============================================================================
+
+export async function executeWorkflow(
+  options: ExecuteWorkflowOptions
+): Promise<ExecuteWorkflowResult> {
+  const {
+    nodes,
+    edges,
+    onNodeStart = () => {},
+    onNodeComplete = () => {},
+    onNodeError = () => {},
+    onNodeSkip = () => {},
+    onNodePartial,
+    onNodeDataPatch = () => {},
+    onNodeProgress = () => {},
+    onProgress = () => {},
+    signal,
+    shouldStop = () => false,
+    initialNodeOutputs = {},
+    skipNodeIds = [],
+    continueOnError = false,
+    forceNodeIds = [],
+    reuseOutputs = true,
+    reuseUnkeyedOutputs = false,
+    rerunWhenUnchanged = false,
+  } = options;
+
   const startTime = Date.now();
   const workflowId = `workflow-${startTime}`;
   const nodeOutputs: Record<string, NodeOutputs> = { ...(initialNodeOutputs || {}) };
   const nodeIdSet = new Set(nodes.map((node) => node.id));
   const skipNodeIdSet = new Set(skipNodeIds || []);
+  const forceNodeIdSet = new Set(forceNodeIds || []);
   let completedCount = Object.keys(nodeOutputs).filter((nodeId) => nodeIdSet.has(nodeId)).length;
-  const errors: unknown[] = [];
+  const errors: Error[] = [];
   const skippedNodes: string[] = [];
+  const reusedNodes: string[] = [];
+  let executedGenerationCount = 0;
 
-  if (completedCount > 0) {
+  const isStopped = (): boolean => !!signal?.aborted || shouldStop();
+
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  /**
+   * Which providers read a node's output: Replicate reads its own file URLs,
+   * every other provider needs an http or data URL. An element passes its
+   * images on, so its consumers count too.
+   */
+  const consumerNeeds = (node: WorkflowNode, seen = new Set<string>()): ConsumerNeeds => {
+    const needs: ConsumerNeeds = { replicate: false, portable: false };
+    if (seen.has(node.id)) return needs;
+    seen.add(node.id);
+    edges.forEach((edge) => {
+      if (edge.source !== node.id) return;
+      const target = nodeById.get(edge.target);
+      if (!target) return;
+      if (isGenerationNode(target)) {
+        const { provider } = resolveNodeProvider(target as unknown as GenerationNode);
+        if (provider === 'replicate') needs.replicate = true;
+        else needs.portable = true;
+      } else if (target.type === 'element') {
+        const nested = consumerNeeds(target, seen);
+        needs.replicate = needs.replicate || nested.replicate;
+        needs.portable = needs.portable || nested.portable;
+      }
+    });
+    return needs;
+  };
+
+  const reportProgress = (): void => {
     onProgress({
       completed: completedCount,
       total: nodes.length,
-      percentage: Math.round((completedCount / nodes.length) * 100),
+      percentage: nodes.length ? Math.round((completedCount / nodes.length) * 100) : 100,
     });
-  }
+  };
+
+  if (completedCount > 0) reportProgress();
+
+  type RunnableResult = { output: NodeOutputs; meta: NodeCompleteMeta; reused: boolean };
+
+  const runGenerationSingle = async (
+    node: WorkflowNode,
+    inputs: NodeInputs
+  ): Promise<RunnableResult> => {
+    const forced = forceNodeIdSet.has(node.id);
+    const mayReuse = reuseOutputs && !forced && getStoredValues(node.data).length > 0;
+
+    // A node that will certainly generate shows as running straight away; one
+    // that may be reused is only marked once we know it has to run.
+    if (!mayReuse) onNodeStart(node);
+
+    const prepared = await prepareNodeRequest(node as unknown as GenerationNode, inputs);
+    const requestKey = hashRequest(prepared);
+    const metadata = {
+      model: node.data.model || prepared.model,
+      provider: prepared.provider,
+    };
+
+    if (mayReuse) {
+      const reusable = getReusableValues(node.data, requestKey, {
+        allowUnkeyed: reuseUnkeyedOutputs,
+      });
+      if (reusable) {
+        return {
+          // Downstream nodes get the result the user picked.
+          output: buildGenerationOutput(
+            node,
+            reusable,
+            { ...metadata, reused: true },
+            { selectedIndex: getSelectedIndex(node.data, reusable.length) }
+          ),
+          meta: { requestKey },
+          reused: true,
+        };
+      }
+      onNodeStart(node);
+    }
+
+    const result = await runPreparedRequest(prepared, {
+      signal,
+      onPartialText:
+        onNodePartial && prepared.outputType === 'text'
+          ? (text: string) => onNodePartial(node, text)
+          : undefined,
+    });
+
+    return {
+      output: buildGenerationOutput(node, result.values, {
+        ...metadata,
+        ...(result.id ? { predictionId: result.id } : {}),
+      }),
+      meta: { requestKey },
+      reused: false,
+    };
+  };
+
+  /** A list is connected: the node runs once per item and publishes a list. */
+  const runGenerationList = async (
+    node: WorkflowNode,
+    itemInputs: NodeInputs[]
+  ): Promise<RunnableResult> => {
+    const forced = forceNodeIdSet.has(node.id);
+    const total = itemInputs.length;
+    const storedValues = getStoredValues(node.data);
+    const stored =
+      reuseOutputs && !forced && !isLikelyExpired(storedValues, node.data.lastRunAt)
+        ? getStoredItems(node.data)
+        : new Map<string, string>();
+    const salvaged = getSalvagedItems(node.id);
+    const mayReuse = stored.size > 0;
+
+    if (!mayReuse) onNodeStart(node);
+
+    // The first item fetches the model's schema; the others then find it cached.
+    const generationNode = node as unknown as GenerationNode;
+    const firstRequest = await prepareNodeRequest(generationNode, itemInputs[0]);
+    const prepared = [
+      firstRequest,
+      ...(await Promise.all(
+        itemInputs.slice(1).map((inputs) => prepareNodeRequest(generationNode, inputs))
+      )),
+    ];
+    const itemKeys = prepared.map((request) => hashRequest(request));
+    const requestKey = hashRequest({ list: itemKeys });
+    const metadata = {
+      model: node.data.model || firstRequest.model,
+      provider: firstRequest.provider,
+    };
+
+    const results: (string | undefined)[] = itemKeys.map(
+      (key) => stored.get(key) ?? salvaged.get(key)
+    );
+    const missing = results.flatMap((value, index) => (value === undefined ? [index] : []));
+    const reusedEverything = missing.length === 0 && itemKeys.every((key) => stored.has(key));
+
+    if (reusedEverything) {
+      return {
+        output: buildGenerationOutput(
+          node,
+          results as string[],
+          { ...metadata, reused: true },
+          { isList: true }
+        ),
+        meta: { requestKey, itemKeys, isList: true },
+        reused: true,
+      };
+    }
+    if (mayReuse) onNodeStart(node);
+
+    let completed = total - missing.length;
+    onNodeProgress(node, { completed, total });
+
+    const fresh = new Map<string, string>(salvaged);
+    let failure: { index: number; error: unknown } | null = null;
+
+    await runPool(
+      missing,
+      LIST_CONCURRENCY,
+      () => failure === null && !isStopped(),
+      async (index) => {
+        try {
+          const result = await runPreparedRequest(prepared[index], { signal });
+          const value = result.values[0];
+          if (!value) throw new Error('The model returned no output.');
+          results[index] = value;
+          fresh.set(itemKeys[index], value);
+          completed++;
+          onNodeProgress(node, { completed, total });
+        } catch (error) {
+          if (failure === null) failure = { index, error };
+        }
+      }
+    );
+
+    const failed = failure as { index: number; error: unknown } | null;
+    if (failed || isStopped() || results.some((value) => value === undefined)) {
+      if (fresh.size > 0) salvagedItems.set(node.id, { at: Date.now(), values: fresh });
+      if (!failed || isAbortError(failed.error) || isStopped()) {
+        throw failed?.error ?? new DOMException(STOPPED_MESSAGE, 'AbortError');
+      }
+      throw new Error(`Item ${failed.index + 1} of ${total}: ${getErrorMessage(failed.error)}`);
+    }
+
+    salvagedItems.delete(node.id);
+    return {
+      output: buildGenerationOutput(node, results as string[], metadata, { isList: true }),
+      meta: { requestKey, itemKeys, isList: true },
+      reused: false,
+    };
+  };
+
+  const runGenerationNode = (node: WorkflowNode, inputs: NodeInputs): Promise<RunnableResult> => {
+    const itemInputs = expandListInputs(inputs);
+    return itemInputs ? runGenerationList(node, itemInputs) : runGenerationSingle(node, inputs);
+  };
+
+  /** Where a node sits on the canvas: clips are joined top to bottom. */
+  const canvasOrder = (sourceNodeId: string | undefined): number => {
+    const source = sourceNodeId ? nodeById.get(sourceNodeId) : undefined;
+    return source ? source.position.y * 100000 + source.position.x : 0;
+  };
+
+  /** Local media tools (ffmpeg): no provider, but the same reuse rules. */
+  const runToolNode = async (node: WorkflowNode, inputs: NodeInputs): Promise<RunnableResult> => {
+    const definition = TOOL_DEFINITIONS[node.type as ToolNodeType];
+    const forced = forceNodeIdSet.has(node.id);
+    const { jobs, isList } = buildToolJobs(node, inputs, canvasOrder);
+    const itemKeys = jobs.map((job) => hashRequest(job));
+    const requestKey = isList ? hashRequest({ list: itemKeys }) : itemKeys[0];
+    const meta: NodeCompleteMeta = isList ? { requestKey, itemKeys, isList } : { requestKey };
+
+    let paths: string[] | null = null;
+    if (reuseOutputs && !forced) {
+      const reusable = getReusableValues(node.data, requestKey);
+      if (reusable && reusable.length === jobs.length && (await filesExist(reusable))) {
+        paths = reusable;
+      }
+    }
+    const reused = paths !== null;
+
+    if (!paths) {
+      onNodeStart(node);
+      paths = [];
+      if (isList) onNodeProgress(node, { completed: 0, total: jobs.length });
+      // ffmpeg already uses every core; the jobs run one after another.
+      for (const [index, job] of jobs.entries()) {
+        if (isStopped()) throw new DOMException(STOPPED_MESSAGE, 'AbortError');
+        try {
+          paths.push(await runToolJob(job));
+        } catch (error) {
+          const message = getErrorMessage(error);
+          throw new Error(isList ? `Item ${index + 1} of ${jobs.length}: ${message}` : message);
+        }
+        if (isList) onNodeProgress(node, { completed: index + 1, total: jobs.length });
+      }
+    }
+
+    const cache = (
+      node.data.uploads && typeof node.data.uploads === 'object' ? node.data.uploads : {}
+    ) as UploadCache;
+    const { files, uploads } = await publishLocalFiles(
+      paths,
+      definition.outputType,
+      consumerNeeds(node),
+      cache
+    );
+    if (uploads) onNodeDataPatch(node, { uploads });
+
+    return { output: buildToolOutput(definition.outputType, files, isList), meta, reused };
+  };
+
+  const runNode = async (node: WorkflowNode): Promise<NodeRunResult> => {
+    if (isStopped()) {
+      return { nodeId: node.id, skipped: true, stopped: true };
+    }
+
+    if (skipNodeIdSet.has(node.id)) {
+      skippedNodes.push(node.id);
+      onNodeSkip(node, 'skipped');
+      return { nodeId: node.id, skipped: true };
+    }
+
+    if (nodeOutputs[node.id]) {
+      onNodeSkip(node, 'cached');
+      return { nodeId: node.id, skipped: true, cached: true };
+    }
+
+    try {
+      const inputs = getNodeInputs(node, edges, nodes, nodeOutputs) as NodeInputs;
+      logger.debug(`[Executor] Node ${node.id} (${node.type}) inputs:`, inputs);
+
+      let output: NodeOutputs;
+      let meta: NodeCompleteMeta = {};
+      let reused = false;
+
+      if (isGenerationNode(node)) {
+        ({ output, meta, reused } = await runGenerationNode(node, inputs));
+      } else if (isToolNode(node)) {
+        ({ output, meta, reused } = await runToolNode(node, inputs));
+      } else {
+        onNodeStart(node);
+        output = await executePassiveNode(node, inputs, onNodeDataPatch, consumerNeeds, (source) =>
+          edges.some((edge) => edge.source === source.id && nodeById.has(edge.target))
+        );
+      }
+
+      if (isStopped()) {
+        onNodeSkip(node, 'stopped');
+        return { nodeId: node.id, skipped: true, stopped: true };
+      }
+
+      nodeOutputs[node.id] = output;
+      completedCount++;
+      reportProgress();
+
+      if (reused) {
+        reusedNodes.push(node.id);
+        onNodeSkip(node, 'reused');
+      } else {
+        if (producesResults(node)) executedGenerationCount++;
+        dispatchNodeOutput(node.id, output, edges);
+        onNodeComplete(node, output, meta);
+      }
+
+      return { nodeId: node.id, success: true };
+    } catch (error) {
+      if (isAbortError(error) || isStopped()) {
+        onNodeSkip(node, 'stopped');
+        return { nodeId: node.id, skipped: true, stopped: true };
+      }
+      const nodeError = normalizeError(error);
+      onNodeError(node, nodeError);
+      return { nodeId: node.id, success: false, error: nodeError };
+    }
+  };
+
+  const finish = (result: {
+    success: boolean;
+    error?: string;
+    stopped?: boolean;
+  }): ExecuteWorkflowResult => ({
+    workflowId,
+    duration: Date.now() - startTime,
+    nodeOutputs,
+    completedCount,
+    skippedNodes,
+    reusedNodes,
+    ...result,
+    ...(result.success ? {} : { errors }),
+  });
 
   try {
-    // Build dependency graph
     const { graph, inDegree } = buildDependencyGraph(nodes, edges);
-
-    // Get execution layers
     const layers = topologicalSort(nodes, graph, inDegree) as WorkflowNode[][];
 
     logger.debug(`[Executor] Executing ${nodes.length} nodes in ${layers.length} layers`);
 
-    // Execute each layer sequentially
-    for (let layerIndex = 0; layerIndex < layers.length; layerIndex++) {
-      if (shouldStop()) {
-        throw new Error('Workflow stopped by user');
-      }
+    // While it is still open whether the workflow will be generated again,
+    // nodes that write outside the app wait: saving a file twice, once with the
+    // old output and once with the new, is not what a single Run should do.
+    const deferredIds = rerunWhenUnchanged
+      ? collectDeferredNodeIds(nodes, graph)
+      : new Set<string>();
 
-      const layer = layers[layerIndex] as WorkflowNode[];
-      logger.debug(`[Executor] Layer ${layerIndex + 1}/${layers.length}: ${layer.length} nodes`);
+    /** Runs the selected nodes layer by layer; returns a result if the run ends early. */
+    const runLayers = async (
+      include: (node: WorkflowNode) => boolean
+    ): Promise<ExecuteWorkflowResult | null> => {
+      for (const fullLayer of layers) {
+        const layer = fullLayer.filter(include);
+        if (layer.length === 0) continue;
 
-      // Execute all nodes in this layer in parallel
-      const layerPromises = layer.map(async (node) => {
-        if (shouldStop()) {
-          return {
-            nodeId: node.id,
-            success: false,
-            error: new Error('Workflow stopped by user'),
-          };
+        if (isStopped()) {
+          return finish({ success: false, stopped: true, error: STOPPED_MESSAGE });
         }
 
-        if (skipNodeIdSet.has(node.id)) {
-          skippedNodes.push(node.id);
-          onNodeSkip(node, 'skipped');
-          return { nodeId: node.id, skipped: true };
-        }
+        const layerResults = await Promise.all(layer.map(runNode));
 
-        if (nodeOutputs[node.id]) {
-          onNodeSkip(node, 'cached');
-          return { nodeId: node.id, skipped: true, cached: true };
-        }
+        const layerErrors = layerResults
+          .filter((r): r is { nodeId: string; success: false; error: Error } => 'error' in r)
+          .map((r) => r.error);
 
-        try {
-          onNodeStart(node);
-
-          // Get inputs for this node
-          const inputs = getNodeInputs(node, edges, nodes, nodeOutputs) as NodeInputs;
-          logger.debug(`[Executor] Node ${node.id} (${node.type}) inputs:`, inputs);
-
-          // Execute the node
-          const output = await executeNode(node, inputs, context);
-          if (shouldStop()) {
-            throw new Error('Workflow stopped by user');
+        if (layerErrors.length > 0) {
+          errors.push(...layerErrors);
+          if (!continueOnError) {
+            return finish({ success: false, error: getErrorMessage(layerErrors[0]) });
           }
-          logger.debug(`[Executor] Node ${node.id} (${node.type}) output:`, output);
+        }
 
-          // Store output
-          nodeOutputs[node.id] = output;
-          logger.debug(`[Executor] Stored outputs:`, nodeOutputs);
+        if (layerResults.some((r) => 'stopped' in r && r.stopped) || isStopped()) {
+          return finish({ success: false, stopped: true, error: STOPPED_MESSAGE });
+        }
+      }
+      return null;
+    };
 
-          // Dispatch output to connected nodes
-          dispatchNodeOutput(node.id, output, edges);
+    const endedEarly = await runLayers((node) => !deferredIds.has(node.id));
+    if (endedEarly) return endedEarly;
 
-          completedCount++;
-          onProgress({
-            completed: completedCount,
-            total: nodes.length,
-            percentage: Math.round((completedCount / nodes.length) * 100),
-          });
-
-          onNodeComplete(node, output);
-
-          return { nodeId: node.id, success: true };
-        } catch (error) {
-          const nodeError = normalizeError(error);
-          onNodeError(node, nodeError);
-          return { nodeId: node.id, success: false, error: nodeError };
+    if (
+      rerunWhenUnchanged &&
+      errors.length === 0 &&
+      executedGenerationCount === 0 &&
+      reusedNodes.length > 0
+    ) {
+      logger.debug('[Executor] Nothing changed since the last run; generating again');
+      // Chips, media and other nodes that do not depend on anything generated
+      // keep their results instead of running (and uploading) twice.
+      const settledOutputs: Record<string, NodeOutputs> = { ...(initialNodeOutputs || {}) };
+      const dependsOnResults = collectDependentNodeIds(nodes.filter(producesResults), graph);
+      nodes.forEach((node) => {
+        if (!dependsOnResults.has(node.id) && nodeOutputs[node.id]) {
+          settledOutputs[node.id] = nodeOutputs[node.id];
         }
       });
-
-      // Wait for all nodes in this layer
-      const layerResults = await Promise.all(layerPromises);
-      const layerErrors = layerResults
-        .filter((result) => result && result.success === false && result.error)
-        .map((result) => result.error);
-
-      if (layerErrors.length > 0) {
-        errors.push(...layerErrors);
-        if (!continueOnError) {
-          throw layerErrors[0];
-        }
-      }
+      return executeWorkflow({
+        ...options,
+        initialNodeOutputs: settledOutputs,
+        reuseOutputs: false,
+        rerunWhenUnchanged: false,
+      });
     }
 
-    const duration = Date.now() - startTime;
-    logger.debug(`[Executor] Workflow completed in ${duration}ms`);
-
-    // Cleanup Replicate files after successful execution
-    if (autoCleanup) {
-      await cleanupWorkflowFiles(nodes);
+    if (deferredIds.size > 0) {
+      const deferredEndedEarly = await runLayers((node) => deferredIds.has(node.id));
+      if (deferredEndedEarly) return deferredEndedEarly;
     }
 
-    return {
+    logger.debug(`[Executor] Workflow completed in ${Date.now() - startTime}ms`);
+
+    return finish({
       success: errors.length === 0,
-      workflowId,
-      duration,
-      nodeOutputs,
-      completedCount,
-      skippedNodes,
       error: errors.length > 0 ? getErrorMessage(errors[0]) : undefined,
-    };
+    });
   } catch (error) {
-    const duration = Date.now() - startTime;
     const workflowError = normalizeError(error);
     logger.error(`[Executor] Workflow failed:`, workflowError);
-
-    // Cleanup Replicate files even on error
-    if (autoCleanup) {
-      try {
-        await cleanupWorkflowFiles(nodes);
-      } catch (cleanupError) {
-        logger.warn('[Executor] Cleanup after error failed:', cleanupError);
-      }
-    }
-
-    return {
-      success: false,
-      workflowId,
-      duration,
-      error: workflowError.message,
-      nodeOutputs,
-      completedCount,
-      skippedNodes,
-      errors: errors.map((nodeError) => normalizeError(nodeError)),
-    };
+    errors.push(workflowError);
+    return finish({ success: false, error: workflowError.message });
   }
 }

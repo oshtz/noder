@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, Mock } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import type { Node, ReactFlowInstance } from 'reactflow';
+import type { Node, ReactFlowInstance } from '@xyflow/react';
 import { notifyError } from '../utils/appFeedback';
 
 // ============================================================================

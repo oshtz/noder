@@ -72,7 +72,8 @@ const summarizeHandles = (handles: Handle[] = []): HandleSummary => {
       ? list
           .map((handle) => {
             const dataType = handle.dataType || 'any';
-            return `${handle.id}:${dataType}`;
+            const label = (handle as { label?: string }).label;
+            return label ? `${handle.id}:${dataType} (${label})` : `${handle.id}:${dataType}`;
           })
           .join(', ')
       : 'none';
@@ -344,6 +345,35 @@ export const buildAssistantSystemPrompt = ({
     '- The chip content value replaces all __CHIPID__ occurrences in connected prompts',
     '- Connect chip "out" handle to target node "in" handle',
     '',
+    '## Named Inputs (what a connected image is for)',
+    'Image and video nodes have more than one input. The target handle decides the role:',
+    '- video "start-frame": the image the clip opens on. video "end-frame": the image it ends on.',
+    '- image/video "reference": images that guide the look (character, product, style) without being the frame itself.',
+    '- video "audio-in": speech or music for lip-sync and audio-driven models.',
+    '- "in": the prompt text (and, on an image node, images to edit).',
+    'A model without a matching input fails with a clear error, so pick a model that supports the roles you connect (start and end frames: bytedance/seedance-2.0-fast; a start frame plus reference images, or a clip to restyle: kwaivgi/kling-v4-flash).',
+    '',
+    '## Lists (run once per item)',
+    'A list node publishes a list; every node after it runs once per item and publishes a list itself.',
+    '- Typed list: list node with data.items (one item per line).',
+    '- Generated list: text node whose prompt asks for a JSON array of strings -> list node "in".',
+    '- data.template wraps every item, e.g. "{item}, cinematic film still".',
+    'Example storyboard: text (shot list) -> list -> image "in"; list -> video "in"; image -> video "start-frame"; video -> join-clips.',
+    'Two lists connected to one node are matched by position. Keep maxItems small: every item is a paid generation.',
+    '',
+    '## Elements (consistent characters and products)',
+    'An element node holds a name, a description and reference images. Connect element "out" to the "reference" input of image or video nodes.',
+    'In prompts, write @Name (the element name) where the subject appears; the description is filled in automatically.',
+    '',
+    '## Local Media Tools (no model, run on this computer)',
+    '- extract-frame: video -> image. Use position "last" to continue a clip: video -> extract-frame -> next video "start-frame".',
+    '- join-clips: several videos (or a list of videos) -> one video, joined top to bottom by canvas position.',
+    '- add-audio: video "in" + audio "audio-in" -> video. mode "replace" or "mix".',
+    '- trim-clip: keeps part of a video.',
+    '',
+    '## Several Results',
+    'An image node with numOutputs above 1 shows every result; the person picks one on the node and that one flows to the next nodes.',
+    '',
     '# Error Handling',
     '',
     '- If a tool fails, read the error and adjust parameters',
@@ -356,6 +386,11 @@ export const buildAssistantSystemPrompt = ({
     "- For text tasks: use text node with prompt set to user's request",
     '- For image/video/audio generation: use image/video/audio node',
     '- Use media node for uploaded inputs',
+    '- For talking heads: text (script) -> audio (speech model) -> video "audio-in", portrait image -> video "start-frame" (prunaai/p-video-avatar)',
+    '- For a character copying the moves in a video: video file -> video "in", character image -> video "start-frame" (prunaai/p-video-animate)',
+    '- For two-speaker dialogue in one take: google/gemini-3.8-flash-tts with voice and second_voice set; the script lines start with the two speaker names ("Ava: ...")',
+    '- For music from a picture: image -> audio "in" with google/lyria-3.5',
+    '- For longer videos: chain clips with extract-frame (last frame) and finish with join-clips',
     '- Use chip nodes when user wants reusable/swappable values (styles, characters, colors)',
     '- When using chips: set chipId in UPPERCASE, use __CHIPID__ in connected prompts',
     '- Only add display-text or markdown when user asks to show output',

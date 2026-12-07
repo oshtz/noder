@@ -9,10 +9,9 @@ import {
   MouseEvent,
   CSSProperties,
 } from 'react';
-import { NodeResizer } from '@reactflow/node-resizer';
+import { NodeResizer } from '@xyflow/react';
 import { FiTrash2, FiEdit2 } from 'react-icons/fi';
 import { emit } from '../../utils/eventBus';
-import '@reactflow/node-resizer/dist/style.css';
 
 // =============================================================================
 // Types
@@ -254,7 +253,7 @@ const GroupNode = memo<GroupNodeProps>(({ id, data, selected = false }) => {
           {childCount > 0 && <span className="group-node-count">{childCount}</span>}
         </div>
         <div className="group-node-content">
-          {/* Child nodes are rendered by React Flow using parentNode */}
+          {/* Child nodes are rendered by React Flow using parentId */}
         </div>
       </div>
     </>

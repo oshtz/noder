@@ -280,7 +280,7 @@ export default function FaultyTerminal({
   className,
   style,
   ...rest
-}: FaultyTerminalProps): JSX.Element {
+}: FaultyTerminalProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
   const programRef = useRef<Program | null>(null);
   const rendererRef = useRef<Renderer | null>(null);

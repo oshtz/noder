@@ -1,5 +1,5 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
-import { Node, Edge, ReactFlowInstance, useUpdateNodeInternals } from 'reactflow';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import { Node, Edge, ReactFlowInstance, useUpdateNodeInternals } from '@xyflow/react';
 import { invoke, type WorkflowData } from '../types/tauri';
 import {
   buildWorkflowDocument,
@@ -12,7 +12,8 @@ import {
 import { toSafeWorkflowId } from '../utils/workflowId';
 import { sortNodesForReactFlow } from '../utils/createNode';
 import { isTauriRuntime } from '../utils/runtime';
-import { notifyError, notifySuccess, promptForText } from '../utils/appFeedback';
+import { confirmAction, notifyError, notifySuccess, promptForText } from '../utils/appFeedback';
+import { on } from '../utils/eventBus';
 
 import { logger } from '../utils/logger';
 // ============================================================================
@@ -51,6 +52,12 @@ export interface UseWorkflowPersistenceOptions {
   setValidationErrors: (errors: string[]) => void;
   reactFlowInstance: ReactFlowInstance | null;
   prepareEdges: (edges: Edge[], nodes: Node[], migrationErrorsRef: MigrationErrorsRef) => Edge[];
+  /**
+   * Edges loaded at startup that have not been put on the canvas yet. While
+   * it is non-empty the canvas is still loading, so the local draft is not
+   * rewritten (it would lose those edges).
+   */
+  pendingEdgesRef?: React.MutableRefObject<Edge[]>;
 }
 
 export interface UseWorkflowPersistenceReturn {
@@ -89,6 +96,26 @@ export interface UseWorkflowPersistenceReturn {
 const WORKFLOW_HISTORY_KEY = 'noder-workflow-history';
 const WORKFLOW_HISTORY_LIMIT = 50;
 
+/** Prefix of the backend error for a name that is already taken. */
+export const WORKFLOW_EXISTS_PREFIX = 'WORKFLOW_EXISTS:';
+
+/** Emitted (by the sidebar) after a saved workflow was renamed on disk. */
+export const WORKFLOW_RENAMED_EVENT = 'workflowRenamed';
+
+export interface WorkflowRenamedDetail {
+  oldId: string;
+  newId: string;
+  newName: string;
+}
+
+/** How long the canvas must be quiet before the local draft is written. */
+const LOCAL_DRAFT_DEBOUNCE_MS = 400;
+/** How long the canvas must be quiet before "unsaved changes" is recomputed. */
+const DIRTY_CHECK_DEBOUNCE_MS = 250;
+
+/** Older builds kept the draft under these keys as well. */
+const LEGACY_DRAFT_KEYS = ['noder-nodes', 'noder-edges'];
+
 // ============================================================================
 // Helper Functions
 // ============================================================================
@@ -118,6 +145,56 @@ const writeWorkflowHistory = (entries: WorkflowHistoryEntry[]): void => {
   }
 };
 
+export const isWorkflowExistsError = (error: unknown): boolean =>
+  String((error as { message?: unknown })?.message ?? error).includes(WORKFLOW_EXISTS_PREFIX);
+
+/**
+ * Node data as it should be stored: without the state of a run in progress
+ * and without previews that are rebuilt on load.
+ */
+const sanitizeNodesForSave = (nodes: Node[], { dropOutputs = false } = {}): Node[] =>
+  nodes.map((node) => ({
+    ...node,
+    // Selection, drag state and measured sizes belong to the canvas, not the workflow.
+    measured: undefined,
+    selected: undefined,
+    dragging: undefined,
+    resizing: undefined,
+    data: {
+      ...node.data,
+      convertedSrc: undefined,
+      isProcessing: undefined,
+      isStreaming: undefined,
+      runProgress: undefined,
+      ...(dropOutputs
+        ? {
+            output: undefined,
+            outputs: undefined,
+            outputKey: undefined,
+            outputIsList: undefined,
+            outputItemKeys: undefined,
+            selectedOutputIndex: undefined,
+            resolvedItems: undefined,
+            uploads: undefined,
+          }
+        : {}),
+    },
+  }));
+
+/** The parts of a document that count as "the workflow changed". */
+const normalizeForComparison = (doc: WorkflowDocument | undefined): string =>
+  JSON.stringify({
+    id: doc?.id,
+    name: doc?.name,
+    schema: doc?.schema,
+    version: doc?.version,
+    nodes: doc?.nodes || [],
+    edges: doc?.edges || [],
+    metadata: { ...(doc?.metadata || {}), updatedAt: undefined },
+    viewport: doc?.viewport,
+    outputs: doc?.outputs || [],
+  });
+
 // ============================================================================
 // Hook Implementation
 // ============================================================================
@@ -134,6 +211,7 @@ export function useWorkflowPersistence({
   setValidationErrors,
   reactFlowInstance,
   prepareEdges,
+  pendingEdgesRef,
 }: UseWorkflowPersistenceOptions): UseWorkflowPersistenceReturn {
   // Hook to force ReactFlow to update node internals (recalculate handle positions)
   const updateNodeInternals = useUpdateNodeInternals();
@@ -155,12 +233,11 @@ export function useWorkflowPersistence({
    */
   const prepareWorkflowData = useCallback(
     (id: string | undefined | null, name: string | undefined | null): BuildWorkflowInput => {
-      const processedNodes = nodes.map((node, index) => ({
+      const processedNodes = sanitizeNodesForSave(nodes).map((node, index) => ({
         ...node,
         data: {
           ...node.data,
           executionOrder: (node.data?.executionOrder as number) ?? index + 1,
-          convertedSrc: undefined,
         },
       }));
 
@@ -211,11 +288,24 @@ export function useWorkflowPersistence({
     try {
       const workflowData = prepareWorkflowData(workflowId, trimmedName);
       const document = buildWorkflowDocument(workflowData);
+      const data = document as unknown as WorkflowData;
 
-      await invoke('save_workflow', {
-        name: trimmedName,
-        data: document as unknown as WorkflowData,
-      });
+      // Saving under the open workflow's own name updates it. Any other name
+      // must not silently replace a workflow that already has it.
+      const isOwnName = activeWorkflowRef.current?.id === workflowId;
+      try {
+        await invoke('save_workflow', { name: trimmedName, data, overwrite: isOwnName });
+      } catch (error) {
+        if (!isWorkflowExistsError(error)) throw error;
+        const shouldReplace = await confirmAction({
+          title: 'Replace Workflow',
+          message: `A workflow named "${trimmedName}" already exists. Replace it with the current canvas?`,
+          confirmLabel: 'Replace',
+          tone: 'danger',
+        });
+        if (!shouldReplace) return;
+        await invoke('save_workflow', { name: trimmedName, data, overwrite: true });
+      }
       setWorkflowMetadata(document.metadata || null);
       const savedWorkflow: Workflow = {
         name: trimmedName,
@@ -360,6 +450,9 @@ export function useWorkflowPersistence({
         data: migrated,
       };
 
+      // Edges still waiting from startup belong to the canvas being replaced.
+      if (pendingEdgesRef) pendingEdgesRef.current = [];
+
       // Load the selected workflow
       const migrationErrorsRef: MigrationErrorsRef = { current: [] };
       const processedEdges = prepareEdges(
@@ -420,6 +513,7 @@ export function useWorkflowPersistence({
       setValidationErrors,
       reactFlowInstance,
       updateNodeInternals,
+      pendingEdgesRef,
     ]
   );
 
@@ -439,35 +533,52 @@ export function useWorkflowPersistence({
     return readWorkflowHistory();
   }, []);
 
-  // Track changes to nodes and edges for unsaved changes indicator
+  // Track changes to nodes and edges for the unsaved changes indicator. The
+  // comparison serializes the whole canvas, so it runs once the canvas has
+  // been quiet for a moment instead of on every drag frame or keystroke.
+  const savedEntryData = useMemo(() => {
+    if (!activeWorkflow) return undefined;
+    return openWorkflows.find((w) => w.id === activeWorkflow.id || w.name === activeWorkflow.name)
+      ?.data;
+  }, [activeWorkflow, openWorkflows]);
+  const savedComparable = useMemo(
+    () => (savedEntryData ? normalizeForComparison(savedEntryData) : null),
+    [savedEntryData]
+  );
+
   useEffect(() => {
-    if (!activeWorkflow) return;
+    if (!activeWorkflow || savedComparable === null) return undefined;
 
-    const savedEntry = openWorkflows.find(
-      (w) => w.id === activeWorkflow.id || w.name === activeWorkflow.name
-    );
-    if (!savedEntry?.data) return;
+    const timer = setTimeout(() => {
+      const currentDocument = buildWorkflowDocument(
+        prepareWorkflowData(activeWorkflow.id, activeWorkflow.name)
+      );
+      setHasUnsavedChanges(normalizeForComparison(currentDocument) !== savedComparable);
+    }, DIRTY_CHECK_DEBOUNCE_MS);
 
-    const currentDocument = buildWorkflowDocument(
-      prepareWorkflowData(activeWorkflow.id, activeWorkflow.name)
-    );
-    const normalizeForComparison = (doc: WorkflowDocument | undefined): string =>
-      JSON.stringify({
-        id: doc?.id,
-        name: doc?.name,
-        schema: doc?.schema,
-        version: doc?.version,
-        nodes: doc?.nodes || [],
-        edges: doc?.edges || [],
-        metadata: { ...(doc?.metadata || {}), updatedAt: undefined },
-        viewport: doc?.viewport,
-        outputs: doc?.outputs || [],
-      });
+    return () => clearTimeout(timer);
+  }, [activeWorkflow, savedComparable, prepareWorkflowData]);
 
-    const hasChanges =
-      normalizeForComparison(currentDocument) !== normalizeForComparison(savedEntry.data);
-    setHasUnsavedChanges(hasChanges);
-  }, [activeWorkflow, openWorkflows, prepareWorkflowData]);
+  // A workflow renamed on disk keeps being the open workflow, under its new name.
+  useEffect(() => {
+    return on(WORKFLOW_RENAMED_EVENT, (event) => {
+      const detail = (event as { detail?: WorkflowRenamedDetail }).detail;
+      if (!detail?.oldId || !detail.newId) return;
+      const renamed = (workflow: Workflow): Workflow =>
+        workflow.id === detail.oldId
+          ? {
+              ...workflow,
+              id: detail.newId,
+              name: detail.newName,
+              data: workflow.data
+                ? { ...workflow.data, id: detail.newId, name: detail.newName }
+                : workflow.data,
+            }
+          : workflow;
+      setActiveWorkflow((prev) => (prev ? renamed(prev) : prev));
+      setOpenWorkflows((prev) => prev.map(renamed));
+    });
+  }, []);
 
   // Keep refs in sync
   useEffect(() => {
@@ -554,108 +665,64 @@ export function useWorkflowPersistence({
     };
   }, []);
 
-  // Auto-save nodes to localStorage
-  useEffect(() => {
-    if (nodes.length > 0) {
-      const sanitizedNodes = nodes.map((node) => ({
-        ...node,
-        data: {
-          ...node.data,
-          convertedSrc: undefined,
-        },
-      }));
+  // Keep a local draft of the canvas so it survives a restart. One document,
+  // written once the canvas has been quiet for a moment.
+  const draftStateRef = useRef({ nodes, edges, workflowMetadata, activeWorkflow });
+  draftStateRef.current = { nodes, edges, workflowMetadata, activeWorkflow };
 
-      try {
-        localStorage.setItem('noder-nodes', JSON.stringify(sanitizedNodes));
-      } catch (error) {
-        logger.error('Failed to save nodes to localStorage:', error);
-        try {
-          const minimalNodes = nodes.map((node) => ({
-            ...node,
-            data: {
-              ...node.data,
-              convertedSrc: undefined,
-              output: undefined,
-            },
-          }));
-          localStorage.setItem('noder-nodes', JSON.stringify(minimalNodes));
-        } catch (e) {
-          logger.error('Failed to save even minimal nodes:', e);
-        }
-      }
-    }
-  }, [nodes]);
+  const writeLocalDraft = useCallback((): void => {
+    // Startup: the stored edges are not on the canvas yet. Writing now would
+    // replace them with nothing.
+    if (pendingEdgesRef && pendingEdgesRef.current.length > 0) return;
 
-  // Auto-save edges to localStorage
-  useEffect(() => {
-    if (edges.length > 0) {
-      localStorage.setItem(
-        'noder-edges',
-        JSON.stringify(
-          edges.map((edge) => ({
-            ...edge,
-            style: edge.style || {},
-            data: {
-              ...edge.data,
-              handleColor:
-                (edge.style as { stroke?: string })?.stroke ||
-                (edge.data as { handleColor?: string })?.handleColor ||
-                '#555',
-            },
-          }))
-        )
+    const current = draftStateRef.current;
+    const buildDraft = (dropOutputs: boolean): string =>
+      JSON.stringify(
+        buildWorkflowDocument({
+          id: current.activeWorkflow?.id || current.workflowMetadata?.id,
+          name: current.activeWorkflow?.name || current.workflowMetadata?.name || 'Local Draft',
+          nodes: sanitizeNodesForSave(current.nodes, { dropOutputs }),
+          edges: current.edges,
+          metadata: current.workflowMetadata || undefined,
+        })
       );
-    }
-  }, [edges]);
-
-  // Track if we've loaded initial edges to avoid overwriting them prematurely
-  const hasLoadedInitialEdges = useRef(false);
-  const initialEdgeCount = useRef<number | null>(null);
-
-  // Track initial edge count on first meaningful edges update
-  useEffect(() => {
-    if (edges.length > 0 && initialEdgeCount.current === null) {
-      initialEdgeCount.current = edges.length;
-      hasLoadedInitialEdges.current = true;
-    }
-  }, [edges]);
-
-  // Persist versioned workflow document to localStorage
-  useEffect(() => {
-    // Don't save if we have nodes but no edges - this prevents overwriting
-    // valid edges from localStorage during initialization race conditions.
-    // Only skip if we haven't loaded initial edges yet (to allow saving empty workflows intentionally).
-    if (nodes.length > 0 && edges.length === 0 && !hasLoadedInitialEdges.current) {
-      logger.debug(
-        '[Persistence] Skipping save: nodes exist but edges empty during initialization'
-      );
-      return;
-    }
-
-    const workflowName = activeWorkflow?.name || workflowMetadata?.name || 'Local Draft';
-
-    const sanitizedNodes = nodes.map((node) => ({
-      ...node,
-      data: {
-        ...node.data,
-        convertedSrc: undefined,
-      },
-    }));
-
-    const document = buildWorkflowDocument({
-      id: activeWorkflow?.id || workflowMetadata?.id,
-      name: workflowName,
-      nodes: sanitizedNodes,
-      edges,
-      metadata: workflowMetadata || undefined,
-    });
 
     try {
-      localStorage.setItem(LOCAL_WORKFLOW_KEY, JSON.stringify(document));
+      localStorage.setItem(LOCAL_WORKFLOW_KEY, buildDraft(false));
     } catch (error) {
-      logger.error('Failed to persist local workflow document:', error);
+      // Usually the storage quota (inline images in outputs). The graph
+      // itself matters more than its outputs.
+      logger.warn('Failed to persist local workflow document, retrying without outputs:', error);
+      try {
+        localStorage.setItem(LOCAL_WORKFLOW_KEY, buildDraft(true));
+      } catch (retryError) {
+        logger.error('Failed to persist local workflow document:', retryError);
+        return;
+      }
     }
-  }, [nodes, edges, workflowMetadata, activeWorkflow]);
+
+    try {
+      LEGACY_DRAFT_KEYS.forEach((key) => localStorage.removeItem(key));
+    } catch {
+      // Not being able to clean up old keys is harmless.
+    }
+  }, [pendingEdgesRef]);
+
+  useEffect(() => {
+    const timer = setTimeout(writeLocalDraft, LOCAL_DRAFT_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [nodes, edges, workflowMetadata, activeWorkflow, writeLocalDraft]);
+
+  // Do not lose the last moments of work when the window goes away.
+  useEffect(() => {
+    window.addEventListener('pagehide', writeLocalDraft);
+    window.addEventListener('beforeunload', writeLocalDraft);
+    return () => {
+      window.removeEventListener('pagehide', writeLocalDraft);
+      window.removeEventListener('beforeunload', writeLocalDraft);
+      writeLocalDraft();
+    };
+  }, [writeLocalDraft]);
 
   return {
     // State

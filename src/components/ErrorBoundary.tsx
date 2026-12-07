@@ -287,7 +287,7 @@ export function NodeErrorBoundary({
   children,
   nodeId,
   nodeType,
-}: NodeErrorBoundaryProps): JSX.Element {
+}: NodeErrorBoundaryProps): React.JSX.Element {
   return (
     <ErrorBoundary
       level="node"

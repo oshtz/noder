@@ -97,8 +97,18 @@ describe('app constants', () => {
       expect(ASSISTANT_ALLOWED_NODE_TYPES).toContain('markdown');
     });
 
-    it('should have 9 node types', () => {
-      expect(ASSISTANT_ALLOWED_NODE_TYPES).toHaveLength(9);
+    it('includes the list, element and media tool nodes', () => {
+      expect(ASSISTANT_ALLOWED_NODE_TYPES).toEqual(
+        expect.arrayContaining([
+          'list',
+          'element',
+          'extract-frame',
+          'join-clips',
+          'add-audio',
+          'trim-clip',
+        ])
+      );
+      expect(ASSISTANT_ALLOWED_NODE_TYPES).toHaveLength(15);
     });
   });
 

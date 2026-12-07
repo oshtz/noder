@@ -5,7 +5,10 @@
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>noder | Creative Workflow Builder</title>
-    <link href="https://fonts.googleapis.com/css2?family=IBM Plex Sans Condensed:wght@400;500;600;700&family=IBM Plex Sans&display=swap" rel="stylesheet">
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM Plex Sans Condensed:wght@400;500;600;700&family=IBM Plex Sans&display=swap"
+      rel="stylesheet"
+    />
   </head>
 
   <body>
@@ -14,21 +17,36 @@
         <img src="/noderBLACK.png" alt="Noder" />
       </div>
       <div class="titlebar-buttons">
-        <div class="titlebar-button" id="titlebar-minimize" data-tauri-drag-region="false">
-          <img
-            src="https://api.iconify.design/mdi:window-minimize.svg"
-            alt="minimize"
-          />
-        </div>
-        <div class="titlebar-button" id="titlebar-maximize" data-tauri-drag-region="false">
-          <img
-            src="https://api.iconify.design/mdi:window-maximize.svg"
-            alt="maximize"
-          />
-        </div>
-        <div class="titlebar-button" id="titlebar-close" data-tauri-drag-region="false">
-          <img src="https://api.iconify.design/mdi:close.svg" alt="close" />
-        </div>
+        <!-- Icons are drawn here, not fetched: the app works offline. -->
+        <button
+          type="button"
+          class="titlebar-button"
+          id="titlebar-minimize"
+          aria-label="Minimize"
+          title="Minimize"
+        >
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.5h8" /></svg>
+        </button>
+        <button
+          type="button"
+          class="titlebar-button"
+          id="titlebar-maximize"
+          aria-label="Maximize"
+          title="Maximize"
+        >
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            <rect x="2.5" y="2.5" width="7" height="7" rx="1" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="titlebar-button titlebar-button-close"
+          id="titlebar-close"
+          aria-label="Close"
+          title="Close"
+        >
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+        </button>
       </div>
     </div>
     <div id="root"></div>

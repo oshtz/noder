@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
-import type { Node, Edge, ReactFlowInstance } from 'reactflow';
-import { useUpdateNodeInternals } from 'reactflow';
+import type { Node, Edge, ReactFlowInstance } from '@xyflow/react';
+import { useUpdateNodeInternals } from '@xyflow/react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '../utils/eventBus';
 import { isTauriRuntime } from '../utils/runtime';
@@ -9,8 +9,8 @@ import { buildWorkflowDocument } from '../utils/workflowSchema';
 import { applyTemplate } from '../utils/workflowTemplates';
 import { markEdgeGlows } from '../utils/workflowHelpers';
 import type { WorkflowDocument } from '../utils/workflowSchema';
-import type { WorkflowTemplate } from '../utils/workflowTemplates';
-import type { Workflow } from './useWorkflowPersistence';
+import type { TemplateInputValues, WorkflowTemplate } from '../utils/workflowTemplates';
+import { isWorkflowExistsError, type Workflow } from './useWorkflowPersistence';
 
 import { logger } from '../utils/logger';
 export interface WelcomeHandlersConfig {
@@ -31,7 +31,7 @@ export interface WelcomeHandlersResult {
   handleBuildWithAI: () => void;
   handleStartFromScratch: (event?: React.MouseEvent<HTMLButtonElement>) => void;
   handleLoadWorkflowFromWelcome: (workflow?: Workflow) => Promise<void>;
-  handleLoadTemplate: (template: WorkflowTemplate) => void;
+  handleLoadTemplate: (template: WorkflowTemplate, inputValues?: TemplateInputValues) => void;
 }
 
 export function useWelcomeHandlers({
@@ -74,19 +74,35 @@ export function useWelcomeHandlers({
         counter += 1;
       }
 
-      const document = buildWorkflowDocument({
+      const buildNewWorkflow = (): { id: string; name: string; data: WorkflowDocument } => ({
         id: uniqueId,
         name: uniqueName,
-        nodes: [],
-        edges: [],
+        data: buildWorkflowDocument({ id: uniqueId, name: uniqueName, nodes: [], edges: [] }),
       });
-      const newWorkflow = { id: uniqueId, name: uniqueName, data: document };
+      let newWorkflow = buildNewWorkflow();
 
       if (isTauriRuntime()) {
-        try {
-          await invoke('save_workflow', { name: newWorkflow.name, data: document });
-        } catch (error) {
-          logger.error('Failed to create workflow:', error);
+        // Never replace an existing workflow with a new empty one: if the name
+        // turns out to be taken (names differing only in case share a file),
+        // move on to the next free name.
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          try {
+            await invoke('save_workflow', {
+              name: newWorkflow.name,
+              data: newWorkflow.data,
+              overwrite: false,
+            });
+            break;
+          } catch (error) {
+            if (!isWorkflowExistsError(error)) {
+              logger.error('Failed to create workflow:', error);
+              break;
+            }
+            uniqueName = `${baseName} ${counter}`;
+            uniqueId = toSafeWorkflowId(uniqueName);
+            counter += 1;
+            newWorkflow = buildNewWorkflow();
+          }
         }
       }
 
@@ -145,7 +161,7 @@ export function useWelcomeHandlers({
   );
 
   const handleLoadTemplate = useCallback(
-    (template: WorkflowTemplate): void => {
+    (template: WorkflowTemplate, inputValues?: TemplateInputValues): void => {
       setShowWelcome(false);
       setWelcomePinned(false);
       setNodes([]);
@@ -153,7 +169,8 @@ export function useWelcomeHandlers({
 
       const { nodes: templateNodes, edges: templateEdges } = applyTemplate(
         template,
-        handleRemoveNode
+        handleRemoveNode,
+        inputValues
       );
 
       // Set nodes first, then update node internals and set edges

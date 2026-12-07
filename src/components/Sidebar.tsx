@@ -5,13 +5,13 @@ import React, {
   useMemo,
   useCallback,
   useLayoutEffect,
-  lazy,
   Suspense,
   RefObject,
   ChangeEvent,
   KeyboardEvent,
   MouseEvent,
 } from 'react';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import {
   FaPen,
   FaTrash,
@@ -42,13 +42,19 @@ import { toSafeWorkflowId } from '../utils/workflowId';
 import { isTauriRuntime } from '../utils/runtime';
 import { confirmAction, notifyError } from '../utils/appFeedback';
 import { invoke } from '../types/tauri';
+import { emit } from '../utils/eventBus';
+import {
+  WORKFLOW_RENAMED_EVENT,
+  isWorkflowExistsError,
+  type WorkflowRenamedDetail,
+} from '../hooks/useWorkflowPersistence';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import './Sidebar.css';
 
 import { logger } from '../utils/logger';
 // Lazy-loaded components for code splitting
-const SettingsModal = lazy(() => import('./SettingsModal'));
-const OutputGallery = lazy(() =>
+const SettingsModal = lazyWithRetry(() => import('./SettingsModal'));
+const OutputGallery = lazyWithRetry(() =>
   import('./OutputGallery').then((m) => ({ default: m.OutputGallery }))
 );
 
@@ -142,7 +148,7 @@ const templateIconMap: Record<string, IconType> = {
   rocket: FaRocket,
 };
 
-const getTemplateIcon = (iconName: string, size: number = 40): JSX.Element => {
+const getTemplateIcon = (iconName: string, size: number = 40): React.JSX.Element => {
   const IconComponent = templateIconMap[iconName];
   return IconComponent ? <IconComponent size={size} /> : <FaProjectDiagram size={size} />;
 };
@@ -309,9 +315,20 @@ const Sidebar: React.FC<SidebarProps> = ({
     try {
       await invoke('rename_workflow', { id: workflowId, newName: trimmedName });
       setEditingId(null);
+      // The open workflow keeps saving to its file: tell it the new name.
+      emit<WorkflowRenamedDetail>(WORKFLOW_RENAMED_EVENT, {
+        oldId: workflowId,
+        newId: nextId,
+        newName: trimmedName,
+      });
       await loadWorkflows();
     } catch (error) {
       logger.error('Failed to rename workflow:', error);
+      notifyError(
+        isWorkflowExistsError(error)
+          ? 'A workflow with this name already exists.'
+          : 'Failed to rename workflow. Please try again.'
+      );
     }
   };
 
@@ -427,11 +444,17 @@ const Sidebar: React.FC<SidebarProps> = ({
       await invoke('save_workflow', {
         name: newWorkflow.name,
         data: newWorkflow.data,
+        overwrite: false,
       });
     } catch (error) {
       // 7. Rollback on error
       logger.error('Failed to create workflow:', error);
       setWorkflows(previousWorkflows);
+      notifyError(
+        isWorkflowExistsError(error)
+          ? `A workflow named "${newWorkflow.name}" already exists.`
+          : 'Failed to create workflow. Please try again.'
+      );
     }
   };
 

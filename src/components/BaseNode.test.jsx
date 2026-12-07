@@ -4,26 +4,19 @@ import { describe, expect, it, vi } from 'vitest';
 import BaseNode from './BaseNode';
 import { emit } from '../utils/eventBus';
 
-vi.mock('reactflow', () => ({
+vi.mock('@xyflow/react', () => ({
   Handle: ({ id, className, children }) => (
     <div data-testid="handle" data-handle-id={id} className={className}>
       {children}
     </div>
   ),
+  NodeResizer: () => <div data-testid="node-resizer" />,
   Position: {
     Left: 'left',
     Right: 'right',
     Top: 'top',
     Bottom: 'bottom',
   },
-}));
-
-vi.mock('@reactflow/node-resizer', () => ({
-  NodeResizer: () => <div data-testid="node-resizer" />,
-}));
-
-vi.mock('./NodeSettingsPopover', () => ({
-  NodeSettingsPopover: ({ children }) => <div data-testid="settings-popover">{children}</div>,
 }));
 
 describe('BaseNode', () => {
@@ -40,6 +33,7 @@ describe('BaseNode', () => {
     expect(emit).toHaveBeenCalledWith('nodeDataUpdated', {
       nodeId: 'node-1',
       updates: { customTitle: 'New Title' },
+      history: true,
     });
   });
 
@@ -60,22 +54,6 @@ describe('BaseNode', () => {
     expect(handles).toHaveLength(2);
     expect(handles[0]).toHaveAttribute('data-handle-id', 'in');
     expect(handles[1]).toHaveAttribute('data-handle-id', 'out');
-  });
-
-  it('calls onRemove when delete is clicked', async () => {
-    const user = userEvent.setup();
-    const onRemove = vi.fn();
-
-    render(
-      <BaseNode
-        id="node-3"
-        data={{ title: 'Delete Me', executionOrder: 1, onRemove }}
-        selected={true}
-      />
-    );
-
-    await user.click(screen.getByRole('button', { name: /delete node/i }));
-    expect(onRemove).toHaveBeenCalledWith('node-3');
   });
 
   it('renders compact node status badges for execution state and outputs', () => {

@@ -1,4 +1,4 @@
-import type { Node } from 'reactflow';
+import type { Node } from '@xyflow/react';
 import { areTypesCompatible } from '../constants/handleTypes';
 import { nodeTypes as registeredNodeTypes } from '../nodes';
 import type { NodeHandle } from '../types/components';

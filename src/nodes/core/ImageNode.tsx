@@ -1,27 +1,28 @@
 /**
- * ImageNode - A node for generating images using Replicate models.
- * Supports text-to-image, image-to-image, and various image editing models.
+ * ImageNode - Generates images.
+ * Supports text-to-image, image-to-image, and image editing models.
  */
 
-import React, { useState, useEffect, useCallback, useMemo, MouseEvent } from 'react';
-import { useEdges, useNodes, Edge, Node } from 'reactflow';
+import React, { useState, useCallback } from 'react';
 import BaseNode from '../../components/BaseNode';
 import { NodeSettingsPopover } from '../../components/NodeSettingsPopover';
-import { ReplicateModelPicker } from '../../components/ReplicateModelPicker';
 import ImageNodePreview from '../../components/ImageNodePreview';
+import { OutputStrip } from '../../components/OutputStrip';
+import { useOutputItems } from '../../hooks/useOutputItems';
+import { useMediaSrc } from '../../hooks/useLocalMediaSrc';
 import ImageNodeSettings from '../../components/ImageNodeSettings';
-import { HANDLE_TYPES } from '../../constants/handleTypes';
-import { getNodeSchema, parseNodeData, NodeSchemaDefinition } from '../nodeSchemas';
-import { on } from '../../utils/eventBus';
+import { getNodeSchema, NodeSchemaDefinition } from '../nodeSchemas';
 import { useImageNodeSchema } from '../../hooks/useImageNodeSchema';
-import { useImageGeneration } from '../../hooks/useGeneration';
+import { useNodeForm } from '../../hooks/useNodeForm';
+import { useNodeRun } from '../../hooks/useNodeRun';
+import { useChipPreview, useConnectedImages } from '../../hooks/useConnectedChips';
+import { modelBadge } from '../../utils/nodeData';
+import { ModelPickerOverlay, NodeErrorBanner, getSchemaProvider } from './nodeShared';
 import type {
   ImageNodeProps,
   CreateImageNodeParams,
   ImageNodeData,
   ImageFormState,
-  ConnectedImagePreview,
-  NodeContentChangedEvent,
 } from '../../types/imageNode';
 
 // =============================================================================
@@ -41,6 +42,7 @@ export const createNode = ({
   handleRemoveNode,
   position,
   defaultModel,
+  defaultProvider,
 }: CreateImageNodeParams): {
   id: string;
   type: string;
@@ -58,6 +60,7 @@ export const createNode = ({
     handles,
     ...definition.defaults,
     ...(defaultModel ? { model: defaultModel } : {}),
+    ...(defaultModel && defaultProvider ? { provider: defaultProvider } : {}),
     output: null,
     status: 'idle',
   } as ImageNodeData,
@@ -68,207 +71,41 @@ export const createNode = ({
 // =============================================================================
 
 const ImageNode: React.FC<ImageNodeProps> = ({ id, data, selected = false }) => {
-  const edges = useEdges();
-  const nodes = useNodes();
-
-  // Form state
-  const [formState, setFormState] = useState<ImageFormState>(
-    () => parseNodeData(definition, data) as ImageFormState
+  const { formState, settings, setField, applyForm } = useNodeForm<ImageFormState>(
+    id,
+    definition,
+    data
   );
+  const { isProcessing, error, handleGenerate } = useNodeRun(id, data);
+  const { hasChipsConnected, promptWithChips } = useChipPreview(id, formState.prompt);
+  const connectedImagePreviews = useConnectedImages(id);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
-  const [chipValues, setChipValues] = useState<Record<string, string>>({});
   const [showChipPreview, setShowChipPreview] = useState(true);
-  const [connectedImagePreviews, setConnectedImagePreviews] = useState<ConnectedImagePreview[]>([]);
+  // An output that failed to load is hidden, not deleted: the file may be back later.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
-  // Schema hook
+  // Replicate and fal.ai publish per-model parameters.
+  const schemaProvider = getSchemaProvider(formState.model, 'image', data.provider);
+  const hasModelSchema = schemaProvider !== null;
+
   const { dynamicFields, schemaStatus, schemaError, activeDefinition, refreshSchema } =
     useImageNodeSchema({
+      nodeId: id,
       modelId: formState.model,
       definition,
-      formState,
-      setFormState,
       data: data as Record<string, unknown>,
+      enabled: hasModelSchema,
+      provider: schemaProvider || 'replicate',
     });
 
-  // Generation hook
-  const {
-    status,
-    error,
-    output: imageUrl,
-    setOutput: setImageUrl,
-    handleGenerate,
-  } = useImageGeneration({
-    nodeId: id,
-    data,
-    formState,
-  });
+  const results = useOutputItems(id, data);
+  // The saved copy outlives the provider's URL.
+  const output = useMediaSrc(results.activeSource, results.activeValue).src;
+  const imageUrl = output && output !== failedUrl ? output : null;
 
-  // Sync imageUrl with data.output
-  useEffect(() => {
-    if (data.output && data.output !== imageUrl) {
-      setImageUrl(data.output);
-    }
-    if (!data.output && imageUrl) {
-      setImageUrl(null);
-    }
-  }, [data.output, imageUrl, setImageUrl]);
-
-  // Collect connected image previews
-  const collectConnectedImagePreviews = useCallback((): void => {
-    const imageEdges = edges.filter((e: Edge) => e.target === id && e.targetHandle === 'in');
-    const previews: ConnectedImagePreview[] = imageEdges
-      .map((edge: Edge) => {
-        const sourceNode = nodes.find((n: Node) => n.id === edge.source);
-        if (!sourceNode) return null;
-        const sourceData = (sourceNode.data || {}) as ImageNodeData;
-        const url =
-          sourceData.convertedSrc ||
-          sourceData.output ||
-          (sourceData.mediaPath?.startsWith('data:') ? sourceData.mediaPath : null) ||
-          sourceData.imageUrl ||
-          null;
-        return {
-          sourceId: sourceNode.id,
-          title: sourceData.title || sourceNode.type || sourceNode.id,
-          url,
-        };
-      })
-      .filter((p): p is ConnectedImagePreview => p !== null);
-
-    setConnectedImagePreviews(previews);
-  }, [edges, nodes, id]);
-
-  useEffect(() => {
-    if (selected) {
-      collectConnectedImagePreviews();
-    }
-  }, [selected, collectConnectedImagePreviews]);
-
-  // Listen for input from connected nodes
-  useEffect(() => {
-    const handleNodeContentChanged = (event: NodeContentChangedEvent): void => {
-      const { targetId, content, targetHandle } = event.detail;
-
-      if (targetId === id) {
-        if (content?.isChip && content?.chipId) {
-          setChipValues((prev) => ({
-            ...prev,
-            [content.chipId as string]: content.value || '',
-          }));
-          data.chipValues = {
-            ...(data.chipValues || {}),
-            [content.chipId as string]: content.value || '',
-          };
-        } else if (targetHandle === 'in') {
-          if (content?.type === HANDLE_TYPES.TEXT.type) {
-            setFormState((prev) => {
-              const next = { ...prev, prompt: content.value || '' };
-              data.prompt = next.prompt;
-              return next;
-            });
-          } else if (content?.type === HANDLE_TYPES.IMAGE.type) {
-            collectConnectedImagePreviews();
-          }
-        }
-      }
-    };
-
-    const off = on('nodeContentChanged', handleNodeContentChanged as (event: unknown) => void);
-    return () => off();
-  }, [id, data, collectConnectedImagePreviews]);
-
-  // Clear previews when edges change
-  useEffect(() => {
-    const handleEdgesChange = (): void => {
-      const imageEdges = edges.filter((e: Edge) => e.target === id && e.targetHandle === 'in');
-      if (imageEdges.length === 0) {
-        setConnectedImagePreviews([]);
-      }
-      collectConnectedImagePreviews();
-    };
-
-    const off = on('edgesChange', handleEdgesChange);
-    return () => off();
-  }, [collectConnectedImagePreviews, edges, id]);
-
-  // Close model picker on outside click
-  useEffect(() => {
-    if (!isModelPickerOpen) return;
-
-    const handleClickOutside = (event: globalThis.MouseEvent): void => {
-      const target = event.target as Element;
-      const modelPicker = target.closest('.replicate-model-picker');
-      const metadataBadge = target.closest('.node-metadata-badge');
-
-      if (!modelPicker && !metadataBadge) {
-        setIsModelPickerOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isModelPickerOpen]);
-
-  // Computed values
-  const hasChipsConnected = Object.keys(chipValues).length > 0;
-  const promptWithChips = useMemo(() => {
-    let result = formState.prompt || '';
-    Object.entries(chipValues).forEach(([chipId, value]) => {
-      const pattern = new RegExp(`__${chipId}__`, 'gi');
-      result = result.replace(pattern, value);
-    });
-    return result;
-  }, [formState.prompt, chipValues]);
-
-  // Handlers
-  const handlePromptChange = useCallback(
-    (value: string) => {
-      setFormState((prev) => {
-        const next = { ...prev, prompt: value };
-        data.prompt = value;
-        return next;
-      });
-    },
-    [data]
-  );
-
-  const handleFormChange = useCallback(
-    (next: ImageFormState) => {
-      setFormState(next);
-      Object.assign(data, next);
-      if (next.model) {
-        data.metadata = next.model.split('/').pop();
-      }
-    },
-    [data]
-  );
-
-  const handleApplyClipboard = useCallback(
-    (next: ImageFormState) => {
-      setFormState(next);
-      Object.assign(data, next);
-      if (next.model) {
-        data.metadata = next.model.split('/').pop();
-      }
-    },
-    [data]
-  );
-
-  const handleModelSelect = useCallback(
-    (newModel: string) => {
-      const next = { ...formState, model: newModel };
-      setFormState(next);
-      data.model = newModel;
-      data.metadata = newModel.split('/').pop();
-      setIsModelPickerOpen(false);
-    },
-    [formState, data]
-  );
-
-  const handleImageError = useCallback(() => {
-    setImageUrl(null);
-    data.output = null;
-  }, [data, setImageUrl]);
+  const handlePromptChange = useCallback((value: string) => setField('prompt', value), [setField]);
+  const handleImageError = useCallback(() => setFailedUrl(output), [output]);
+  const closeModelPicker = useCallback(() => setIsModelPickerOpen(false), []);
 
   return (
     <>
@@ -277,14 +114,13 @@ const ImageNode: React.FC<ImageNodeProps> = ({ id, data, selected = false }) => 
         data={{
           ...data,
           title: 'Image Generation',
-          metadata: data.metadata || (formState.model ? formState.model.split('/').pop() : null),
+          metadata: data.metadata || modelBadge(formState.model),
           onMetadataClick: () => setIsModelPickerOpen(true),
         }}
         handles={handles}
         selected={selected}
         error={error}
-        isLoading={status === 'processing'}
-        onSettingsClick={() => {}}
+        isLoading={isProcessing}
         contentStyle={{
           padding: 0,
           borderRadius: '16px',
@@ -301,27 +137,15 @@ const ImageNode: React.FC<ImageNodeProps> = ({ id, data, selected = false }) => 
           zIndex: 2,
         }}
       >
-        {isModelPickerOpen && (
-          <div
-            style={{
-              position: 'absolute',
-              top: '40px',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              zIndex: 10000,
-              minWidth: '300px',
-            }}
-            className="nodrag"
-            onClick={(e: MouseEvent<HTMLDivElement>) => e.stopPropagation()}
-          >
-            <ReplicateModelPicker
-              value={formState.model}
-              onChange={handleModelSelect}
-              placeholder="Search for image models..."
-              collectionSlug={null}
-            />
-          </div>
-        )}
+        <ModelPickerOverlay
+          nodeId={id}
+          isOpen={isModelPickerOpen}
+          onClose={closeModelPicker}
+          value={formState.model}
+          modelType="image"
+          placeholder="Search for image models..."
+        />
+        <OutputStrip results={results} kind="image" />
 
         <div
           style={{
@@ -333,9 +157,6 @@ const ImageNode: React.FC<ImageNodeProps> = ({ id, data, selected = false }) => 
             overflow: 'hidden',
           }}
         >
-          {(status === 'processing' || data.isProcessing) && (
-            <div className="node-noise-overlay" aria-hidden="true" />
-          )}
           <ImageNodePreview
             nodeId={id}
             imageUrl={imageUrl}
@@ -343,38 +164,22 @@ const ImageNode: React.FC<ImageNodeProps> = ({ id, data, selected = false }) => 
             previewPrompt={promptWithChips}
             showChipPreview={showChipPreview}
             hasChipsConnected={hasChipsConnected}
-            isProcessing={status === 'processing'}
+            isProcessing={isProcessing}
             onPromptChange={handlePromptChange}
             onSubmit={handleGenerate}
             onImageError={handleImageError}
           />
         </div>
 
-        {error && (
-          <div
-            style={{
-              color: '#ef4444',
-              fontSize: '12px',
-              marginTop: '8px',
-              padding: '8px',
-              background: 'rgba(239, 68, 68, 0.1)',
-              borderRadius: '4px',
-            }}
-          >
-            {error}
-          </div>
-        )}
+        <NodeErrorBanner error={error} />
       </BaseNode>
 
-      <NodeSettingsPopover
-        isOpen={selected && !data.usePersistentInspector}
-        onClose={() => {}}
-        title="Image Generation Settings"
-        renderToPortal={true}
-      >
+      <NodeSettingsPopover nodeId={id} isOpen={selected} title="Image Generation Settings">
         <ImageNodeSettings
           nodeType={NODE_TYPE}
           formState={formState}
+          settings={settings}
+          hasModelSchema={hasModelSchema}
           activeDefinition={activeDefinition}
           schemaStatus={schemaStatus}
           schemaError={schemaError}
@@ -382,9 +187,9 @@ const ImageNode: React.FC<ImageNodeProps> = ({ id, data, selected = false }) => 
           hasChipsConnected={hasChipsConnected}
           showChipPreview={showChipPreview}
           connectedImagePreviews={connectedImagePreviews}
-          isProcessing={status === 'processing'}
-          onFormChange={handleFormChange}
-          onApplyClipboard={handleApplyClipboard}
+          isProcessing={isProcessing}
+          onFormChange={applyForm}
+          onApplyClipboard={applyForm}
           onToggleChipPreview={() => setShowChipPreview(!showChipPreview)}
           onRefreshSchema={refreshSchema}
           onGenerate={handleGenerate}

@@ -6,8 +6,8 @@ import {
   getSmoothStepPath,
   getStraightPath,
   Position,
-} from 'reactflow';
-import type { EdgeProps } from 'reactflow';
+} from '@xyflow/react';
+import type { Edge, EdgeProps } from '@xyflow/react';
 import { emit } from '../utils/eventBus';
 
 // Generate unique IDs for SVG gradients to avoid conflicts
@@ -16,14 +16,14 @@ const getUniqueGradientId = (): string => `edge-gradient-${++gradientIdCounter}`
 
 export type EdgeType = 'bezier' | 'straight' | 'step' | 'smoothstep';
 
-export interface CustomEdgeData {
+export type CustomEdgeData = {
   edgeType?: EdgeType;
   isProcessing?: boolean;
   isDataFlowing?: boolean;
   showSourceGlow?: boolean;
   showTargetGlow?: boolean;
   handleColor?: string;
-}
+};
 
 // Edge path result type - ReactFlow returns [path, labelX, labelY, offsetX, offsetY]
 type EdgePathResult = [string, number, number, number, number];
@@ -84,7 +84,7 @@ const getGlowDimensions = (position: Position): GlowDimensions => {
  * - Animated gradient during processing
  * - Delete button when selected
  */
-const CustomEdge: React.FC<EdgeProps<CustomEdgeData>> = ({
+const CustomEdge: React.FC<EdgeProps<Edge<CustomEdgeData>>> = ({
   id,
   sourceX,
   sourceY,

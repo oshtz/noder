@@ -11,7 +11,7 @@ import React, {
   ChangeEvent,
   MouseEvent,
 } from 'react';
-import { useNodes, Node } from 'reactflow';
+import { useNodes, Node } from '@xyflow/react';
 import { FaStar, FaRegStar } from 'react-icons/fa';
 import { emit, on } from '../utils/eventBus';
 import { notifyError } from '../utils/appFeedback';
@@ -93,7 +93,20 @@ const FAVORITES_STORAGE_KEY = 'noder-favorite-nodes';
 const MENU_PADDING = 8;
 
 // Allowed node types
-const allowedNodeTypes = ['text', 'image', 'upscaler', 'video', 'audio', 'chip'];
+const allowedNodeTypes = [
+  'text',
+  'image',
+  'upscaler',
+  'video',
+  'audio',
+  'chip',
+  'list',
+  'element',
+  'extract-frame',
+  'join-clips',
+  'add-audio',
+  'trim-clip',
+];
 
 const nodeGuideItems = [
   {
@@ -127,6 +140,37 @@ const nodeGuideItems = [
     description: 'Keep reusable notes, parameters, and routing context on the canvas.',
   },
   {
+    type: 'list',
+    title: 'List',
+    description:
+      'One item per line, or a shot list from a text node. Later nodes run once per item.',
+  },
+  {
+    type: 'element',
+    title: 'Element',
+    description: 'A character, product or style with reference images, reusable across nodes.',
+  },
+  {
+    type: 'extract-frame',
+    title: 'Extract Frame',
+    description: 'Take the last (or first) frame of a clip to continue from it.',
+  },
+  {
+    type: 'join-clips',
+    title: 'Join Clips',
+    description: 'Join clips into one video on this computer.',
+  },
+  {
+    type: 'add-audio',
+    title: 'Add Audio',
+    description: 'Put a voiceover or music track on a video.',
+  },
+  {
+    type: 'trim-clip',
+    title: 'Trim Clip',
+    description: 'Keep part of a clip.',
+  },
+  {
     type: 'upload',
     title: 'Upload',
     description: 'Bring local image, video, or audio files into the workflow.',
@@ -145,7 +189,17 @@ const detectMediaType = (filename: string): string | null => {
   return null;
 };
 
+const NODE_ICONS: Record<string, string> = {
+  list: 'L',
+  element: 'E',
+  'extract-frame': 'F',
+  'join-clips': 'J',
+  'add-audio': 'M',
+  'trim-clip': 'X',
+};
+
 const getNodeIcon = (type: string): string => {
+  if (NODE_ICONS[type]) return NODE_ICONS[type];
   if (type === 'text') return 'T';
   if (type.includes('upscale')) return 'U';
   if (type.includes('image')) return 'I';

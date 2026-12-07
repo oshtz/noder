@@ -5,7 +5,8 @@
  */
 
 import dagre from '@dagrejs/dagre';
-import type { Node, Edge, XYPosition } from 'reactflow';
+import type { Node, Edge, XYPosition } from '@xyflow/react';
+import { getNodeSize } from './nodeSize';
 
 // =============================================================================
 // Constants
@@ -98,8 +99,10 @@ export const getLayoutedElements = <T extends Node>(
 
   // Add nodes to the graph with their dimensions
   nodes.forEach((node) => {
-    const width = node.width || (node.style?.width as number | undefined) || DEFAULT_NODE_WIDTH;
-    const height = node.height || (node.style?.height as number | undefined) || DEFAULT_NODE_HEIGHT;
+    const { width, height } = getNodeSize(node, {
+      width: DEFAULT_NODE_WIDTH,
+      height: DEFAULT_NODE_HEIGHT,
+    });
 
     dagreGraph.setNode(node.id, {
       width,
@@ -118,8 +121,10 @@ export const getLayoutedElements = <T extends Node>(
   // Map the calculated positions back to nodes
   const layoutedNodes = nodes.map((node) => {
     const nodeWithPosition = dagreGraph.node(node.id);
-    const width = node.width || (node.style?.width as number | undefined) || DEFAULT_NODE_WIDTH;
-    const height = node.height || (node.style?.height as number | undefined) || DEFAULT_NODE_HEIGHT;
+    const { width, height } = getNodeSize(node, {
+      width: DEFAULT_NODE_WIDTH,
+      height: DEFAULT_NODE_HEIGHT,
+    });
 
     // dagre returns center position, convert to top-left
     return {
@@ -185,8 +190,10 @@ export const getNodesBounds = (nodes: Node[]): BoundingBox => {
   let maxY = -Infinity;
 
   nodes.forEach((node) => {
-    const width = node.width || (node.style?.width as number | undefined) || DEFAULT_NODE_WIDTH;
-    const height = node.height || (node.style?.height as number | undefined) || DEFAULT_NODE_HEIGHT;
+    const { width, height } = getNodeSize(node, {
+      width: DEFAULT_NODE_WIDTH,
+      height: DEFAULT_NODE_HEIGHT,
+    });
     const x = node.position?.x || 0;
     const y = node.position?.y || 0;
 

@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from 'react';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 import { LOCAL_WORKFLOW_KEY } from '../utils/workflowSchema';
 import type { Workflow } from './useWorkflowPersistence';
 import type { WorkflowTemplate } from '../utils/workflowTemplates';

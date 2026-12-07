@@ -9,15 +9,11 @@ import React, {
   ChangeEvent,
   MouseEvent,
 } from 'react';
-import { Handle, Position } from 'reactflow';
-import { NodeResizer } from '@reactflow/node-resizer';
-import { FaTrash } from 'react-icons/fa';
+import { Handle, Position } from '@xyflow/react';
+import { NodeResizer } from '@xyflow/react';
 import { getHandleColor, HandleDataType } from '../constants/handleTypes';
-import { NodeSettingsPopover } from './NodeSettingsPopover';
-import { emit } from '../utils/eventBus';
-import '@reactflow/node-resizer/dist/style.css';
+import { updateNodeData } from '../utils/nodeData';
 
-import { logger } from '../utils/logger';
 // =============================================================================
 // Types
 // =============================================================================
@@ -28,6 +24,8 @@ interface HandleDefinition {
   position: Position;
   dataType?: HandleDataType;
   style?: CSSProperties;
+  /** Shown next to the port; used when a node has several inputs. */
+  label?: string;
 }
 
 interface NodeData {
@@ -37,7 +35,8 @@ interface NodeData {
   output?: unknown;
   error?: string | null;
   isProcessing?: boolean;
-  usePersistentInspector?: boolean;
+  /** Items finished so far, while the node runs once per list item. */
+  runProgress?: { completed: number; total: number };
   lastRunDurationMs?: number;
   executionOrder?: number;
   onRemove?: (id: string) => void;
@@ -53,9 +52,10 @@ interface BaseNodeProps {
   handles?: HandleDefinition[];
   className?: string;
   error?: string | null;
-  onSettingsClick?: () => void;
   contentStyle?: CSSProperties;
   dragHandleStyle?: CSSProperties;
+  /** The node is generating: drawn the same way on every node type. */
+  isLoading?: boolean;
 }
 
 // =============================================================================
@@ -83,9 +83,9 @@ const BaseNode: React.FC<BaseNodeProps> = ({
   children,
   handles = [],
   className = '',
-  onSettingsClick,
   contentStyle = {},
   dragHandleStyle = {},
+  isLoading = false,
 }) => {
   const [isHovered, setIsHovered] = useState(false);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -117,10 +117,10 @@ const BaseNode: React.FC<BaseNodeProps> = ({
   const handleTitleBlur = useCallback((): void => {
     const trimmedTitle = editedTitle.trim();
     if (trimmedTitle && trimmedTitle !== data.title) {
-      emit('nodeDataUpdated', { nodeId: id, updates: { customTitle: trimmedTitle } });
+      updateNodeData(id, { customTitle: trimmedTitle }, { history: true });
     } else if (!trimmedTitle || trimmedTitle === data.title) {
       // Clear custom title if empty or same as default
-      emit('nodeDataUpdated', { nodeId: id, updates: { customTitle: null } });
+      updateNodeData(id, { customTitle: null }, { history: true });
     }
     setIsEditingTitle(false);
   }, [editedTitle, data.title, id]);
@@ -134,26 +134,14 @@ const BaseNode: React.FC<BaseNodeProps> = ({
     }
   }, []);
 
-  const moveNodeOrder = (direction: 'up' | 'down'): void => {
-    // Dispatch a custom event to move the node's execution order
-    emit('moveNodeOrder', { nodeId: id, direction });
-  };
-
-  const handleRemove = (): void => {
-    if (data.onRemove) {
-      logger.debug('Removing node:', id);
-      data.onRemove(id);
-    } else {
-      logger.warn('No onRemove handler provided for node:', id);
-    }
-  };
-
   const statusBadges = [
     data.isProcessing
       ? {
-          label: 'Running',
+          label: data.runProgress
+            ? `Running ${data.runProgress.completed}/${data.runProgress.total}`
+            : 'Running',
           className: 'running',
-          title: 'Node is currently running',
+          title: data.runProgress ? 'Running once per list item' : 'Node is currently running',
         }
       : null,
     data.error
@@ -270,6 +258,11 @@ const BaseNode: React.FC<BaseNodeProps> = ({
           keepAspectRatio={false}
         />
 
+        {/* Working state: grain over the whole card, clipped to its corners. */}
+        {(isLoading || data.isProcessing) && (
+          <div className="node-noise-overlay" aria-hidden="true" />
+        )}
+
         {/* Drag Handle Bar */}
         <div
           className="custom-drag-handle"
@@ -297,16 +290,17 @@ const BaseNode: React.FC<BaseNodeProps> = ({
           const isInput = handle.type === 'input' || handle.type === 'target';
           const isOutput = handle.type === 'output' || handle.type === 'source';
 
-          // Position handles outside the node boundary
+          // Position handles outside the node boundary. React Flow centres a
+          // handle on the edge it sits on, so this is where its middle goes.
           let offsetStyle: CSSProperties = {};
           if (handle.position === Position.Left) {
-            offsetStyle = { left: '-20px' };
+            offsetStyle = { left: '-12px' };
           } else if (handle.position === Position.Right) {
-            offsetStyle = { right: '-20px' };
+            offsetStyle = { right: '-12px' };
           } else if (handle.position === Position.Top) {
-            offsetStyle = { top: '-20px' };
+            offsetStyle = { top: '-12px' };
           } else if (handle.position === Position.Bottom) {
-            offsetStyle = { bottom: '-20px' };
+            offsetStyle = { bottom: '-12px' };
           }
 
           return (
@@ -329,62 +323,17 @@ const BaseNode: React.FC<BaseNodeProps> = ({
               }}
             >
               <span className="node-port-handle-dot" aria-hidden="true" />
+              {handle.label && (
+                <span
+                  className={`node-port-label ${handle.position === Position.Right ? 'right' : 'left'}`}
+                >
+                  {handle.label}
+                </span>
+              )}
             </Handle>
           );
         })}
       </div>
-
-      {/* Settings Popover - Render to portal when selected */}
-      {!onSettingsClick && selected && !data.usePersistentInspector && (
-        <NodeSettingsPopover
-          isOpen={true}
-          onClose={() => {}}
-          title={`${data.title} Settings`}
-          renderToPortal={true}
-        >
-          <div className="node-settings-content">
-            <div className="settings-section">
-              <label>Execution Order</label>
-              <div className="execution-order-display">{data.executionOrder || '?'}</div>
-              <div className="order-controls-vertical">
-                <button
-                  onClick={(e: MouseEvent<HTMLButtonElement>) => {
-                    e.stopPropagation();
-                    moveNodeOrder('up');
-                  }}
-                  className="order-button-large"
-                  title="Move Earlier in Execution Order"
-                >
-                  ↑ Move Up
-                </button>
-                <button
-                  onClick={(e: MouseEvent<HTMLButtonElement>) => {
-                    e.stopPropagation();
-                    moveNodeOrder('down');
-                  }}
-                  className="order-button-large"
-                  title="Move Later in Execution Order"
-                >
-                  ↓ Move Down
-                </button>
-              </div>
-            </div>
-            <div className="settings-section">
-              <button
-                onClick={(e: MouseEvent<HTMLButtonElement>) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  handleRemove();
-                }}
-                className="delete-button-large"
-                title="Remove node"
-              >
-                <FaTrash style={{ marginRight: '6px' }} /> Delete Node
-              </button>
-            </div>
-          </div>
-        </NodeSettingsPopover>
-      )}
     </div>
   );
 };

@@ -19,6 +19,8 @@ import {
   FaBolt,
   FaRocket,
   FaMagic,
+  FaMicrophone,
+  FaRunning,
   FaFolderOpen,
   FaRobot,
   FaFilm,
@@ -99,9 +101,11 @@ const iconMap: Record<string, IconType> = {
   folder: FaFolderOpen,
   robot: FaRobot,
   film: FaFilm,
+  microphone: FaMicrophone,
+  running: FaRunning,
 };
 
-const getIcon = (iconName: string, size: number = 24): JSX.Element | null => {
+const getIcon = (iconName: string, size: number = 24): React.JSX.Element | null => {
   const IconComponent = iconMap[iconName];
   return IconComponent ? <IconComponent size={size} /> : null;
 };

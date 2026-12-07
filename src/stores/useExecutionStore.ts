@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { create } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
-import { Node, Edge } from 'reactflow';
+import { Node, Edge } from '@xyflow/react';
 
 // ============================================================================
 // Types
@@ -191,23 +191,27 @@ export const useExecutionStore = create<ExecutionStore>()(
     // Error recovery
     addFailedNode: (nodeId, error, node) => {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      set((state) => {
-        // Avoid duplicates
-        if (state.failedNodes.some((fn) => fn.id === nodeId)) {
-          return state;
-        }
-        return {
-          failedNodes: [...state.failedNodes, { id: nodeId, error: errorMessage, node }],
-          showErrorRecovery: true,
-        };
-      });
+      // One entry per node, holding its latest error: a node that fails again
+      // (say after its API key was added) shows why it failed this time.
+      set((state) => ({
+        failedNodes: [
+          ...state.failedNodes.filter((fn) => fn.id !== nodeId),
+          { id: nodeId, error: errorMessage, node },
+        ],
+        showErrorRecovery: true,
+      }));
     },
 
     removeFailedNode: (nodeId) => {
-      set((state) => ({
-        failedNodes: state.failedNodes.filter((fn) => fn.id !== nodeId),
-        showErrorRecovery: state.failedNodes.length > 1, // Hide if no more errors
-      }));
+      set((state) => {
+        if (!state.failedNodes.some((fn) => fn.id === nodeId)) return state;
+        const failedNodes = state.failedNodes.filter((fn) => fn.id !== nodeId);
+        // Hide the panel once no errors are left.
+        return {
+          failedNodes,
+          showErrorRecovery: state.showErrorRecovery && failedNodes.length > 0,
+        };
+      });
     },
 
     clearFailedNodes: () => {

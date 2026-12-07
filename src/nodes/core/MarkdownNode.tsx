@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useRef, memo } from 'react';
+import React, { useEffect, useRef, memo } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { Position } from 'reactflow';
+import { Position } from '@xyflow/react';
 import BaseNode from '../../components/BaseNode';
 import { HANDLE_TYPES, HandleDataType } from '../../constants/handleTypes';
 import { on } from '../../utils/eventBus';
+import { updateNodeData } from '../../utils/nodeData';
 
 // =============================================================================
 // Types
@@ -155,7 +156,8 @@ MarkdownContent.displayName = 'MarkdownContent';
 // =============================================================================
 
 const MarkdownNode: React.FC<MarkdownNodeProps> = ({ id, data, selected }) => {
-  const [content, setContent] = useState<ContentPayload | string>(data.content);
+  // Shown content lives in node data so it is saved with the workflow.
+  const content: ContentPayload | string = data.content;
   const processedEvents = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -171,7 +173,7 @@ const MarkdownNode: React.FC<MarkdownNodeProps> = ({ id, data, selected }) => {
       }
 
       if (targetId === id && contentPayload?.type === HANDLE_TYPES.TEXT.type) {
-        setContent(contentPayload);
+        updateNodeData(id, { content: contentPayload });
 
         // Add to processed events
         processedEvents.current.add(eventId);

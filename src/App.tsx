@@ -1,13 +1,15 @@
-import React, { useState, useCallback, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
-import ReactFlow, {
+import React, { useState, useCallback, useEffect, useRef, useMemo, Suspense } from 'react';
+import { lazyWithRetry } from './utils/lazyWithRetry';
+import {
+  ReactFlow,
   Background,
   Controls,
   MiniMap,
   ReactFlowInstance,
   useUpdateNodeInternals,
-} from 'reactflow';
+} from '@xyflow/react';
 import CustomEdge from './components/CustomEdge';
-import 'reactflow/dist/style.css';
+import '@xyflow/react/dist/style.css';
 import './App.css';
 
 // Node imports
@@ -16,7 +18,7 @@ import { nodeDefinitions, nodeTypes as registeredNodeTypes } from './nodes';
 // Utility imports
 import { TEMPLATE_STORAGE_KEY } from './constants/app';
 import { getValidator } from './utils/handleValidation';
-import { emit } from './utils/eventBus';
+import { emit, on } from './utils/eventBus';
 import * as db from './utils/database';
 import { workflowTemplates } from './utils/workflowTemplates';
 import { getLayoutedElements, LAYOUT_DIRECTION } from './utils/layoutEngine';
@@ -25,10 +27,11 @@ import { normalizeTemplates, markEdgeGlows, prepareEdges } from './utils/workflo
 import { buildConnectionHint, getConnectionHintNodeClass } from './utils/connectionHints';
 
 // Type imports
-import type { Node, Edge, NodeTypes } from 'reactflow';
+import type { Node, Edge, NodeTypes } from '@xyflow/react';
 import type { Workflow } from './hooks/useWorkflowPersistence';
 import type { ValidationError } from './types/components';
-import type { WorkflowTemplate } from './utils/workflowTemplates';
+import type { TemplateInputValues, WorkflowTemplate } from './utils/workflowTemplates';
+import { TemplateInputsDialog } from './components/TemplateInputsDialog';
 import type { Database as GalleryDatabase, Output } from './components/gallery';
 
 // Component imports
@@ -48,9 +51,9 @@ import AppFeedback from './components/AppFeedback';
 import WorkflowTitleChip from './components/WorkflowTitleChip';
 
 // Lazy-loaded components for code splitting
-const AssistantPanel = lazy(() => import('./components/AssistantPanel'));
-const WelcomeScreen = lazy(() => import('./components/WelcomeScreen'));
-const CanvasOutputGallery = lazy(() =>
+const AssistantPanel = lazyWithRetry(() => import('./components/AssistantPanel'));
+const WelcomeScreen = lazyWithRetry(() => import('./components/WelcomeScreen'));
+const CanvasOutputGallery = lazyWithRetry(() =>
   import('./components/OutputGallery').then((module) => ({ default: module.OutputGallery }))
 );
 
@@ -65,6 +68,8 @@ import { useWorkflowPersistence } from './hooks/useWorkflowPersistence';
 import { useWorkflowRunner } from './hooks/useWorkflowRunner';
 import { useMediaHandling } from './hooks/useMediaHandling';
 import { useNodeConnections } from './hooks/useNodeConnections';
+import { useNodeDataUpdates } from './hooks/useNodeDataUpdates';
+import { RUN_NODE_EVENT, type RunNodeDetail } from './hooks/useNodeRun';
 import { useGroupOperations } from './hooks/useGroupOperations';
 import { useAssistantConfig } from './hooks/useAssistantConfig';
 import { useNodeOperations } from './hooks/useNodeOperations';
@@ -214,6 +219,7 @@ function App(): React.ReactElement {
     setEdges,
     setValidationErrors: addMigrationErrors,
     reactFlowInstance,
+    pendingEdgesRef,
     prepareEdges: (rawEdges, nodeList, migrationErrorsRef) => {
       const ref = { current: [] as ValidationError[] };
       const result = prepareEdges(rawEdges, nodeList, ref);
@@ -335,6 +341,9 @@ function App(): React.ReactElement {
 
   takeSnapshotRef.current = takeSnapshot;
 
+  // Every edit a node makes to its own data arrives here.
+  useNodeDataUpdates({ setNodes, takeSnapshotRef });
+
   // Group operations hook
   const { groupSelectedNodes, handleUngroupSelected, hasSelection, hasGroupSelected } =
     useGroupOperations({ nodes, setNodes, takeSnapshot, handleRemoveNode });
@@ -350,6 +359,8 @@ function App(): React.ReactElement {
     [nodes, connectingNodeId, connectingHandleId, connectingHandleType]
   );
 
+  // Nodes are passed to React Flow as they are in app state. Node components
+  // read their settings from `data` and change them with `updateNodeData`.
   const flowNodes = useMemo(
     () =>
       sortNodesForReactFlow(
@@ -359,20 +370,13 @@ function App(): React.ReactElement {
             connectionHint,
             connectingNodeId
           );
-          const nextData = { ...node.data, usePersistentInspector: true };
-          if (!connectionClass) {
-            return {
-              ...node,
-              data: nextData,
-            };
-          }
+          if (!connectionClass) return node;
           const baseClassName = (node.className || '').replace(
             /\s?connection-(source|compatible|incompatible)/g,
             ''
           );
           return {
             ...node,
-            data: nextData,
             className: `${baseClassName} ${connectionClass}`.trim(),
           };
         })
@@ -538,6 +542,25 @@ function App(): React.ReactElement {
     [loadWorkflow, showWelcome]
   );
 
+  // A template with inputs asks for them first; the others open straight away.
+  const [pendingTemplate, setPendingTemplate] = useState<WorkflowTemplate | null>(null);
+  const loadTemplate = welcomeHandlers.handleLoadTemplate;
+  const requestTemplate = useCallback(
+    (template: WorkflowTemplate): void => {
+      if (template.inputs && template.inputs.length > 0) setPendingTemplate(template);
+      else loadTemplate(template);
+    },
+    [loadTemplate]
+  );
+  const submitTemplateInputs = useCallback(
+    (template: WorkflowTemplate, values: TemplateInputValues): void => {
+      setPendingTemplate(null);
+      loadTemplate(template, values);
+    },
+    [loadTemplate]
+  );
+  const cancelTemplateInputs = useCallback(() => setPendingTemplate(null), []);
+
   const { sidebarProps } = useSidebarProps({
     activeWorkflow,
     hasUnsavedChanges,
@@ -547,7 +570,7 @@ function App(): React.ReactElement {
     saveCurrentWorkflow,
     saveWorkflow,
     exportWorkflow,
-    handleLoadTemplate: welcomeHandlers.handleLoadTemplate,
+    handleLoadTemplate: requestTemplate,
     handleLoadWorkflow,
     sidebarOpen,
     setSidebarOpen,
@@ -636,6 +659,16 @@ function App(): React.ReactElement {
     [runWorkflow]
   );
 
+  // A node asking to be run (Tab in its prompt, its Generate button).
+  useEffect(() => {
+    return on(RUN_NODE_EVENT, (event) => {
+      const nodeId = (event as { detail?: RunNodeDetail }).detail?.nodeId;
+      if (nodeId) {
+        void runWorkflow({ targetNodeIds: [nodeId], trigger: 'node-submit' });
+      }
+    });
+  }, [runWorkflow]);
+
   const handleRetryNode = useCallback(
     (nodeId: string): void => {
       void runWorkflow({
@@ -689,6 +722,12 @@ function App(): React.ReactElement {
         {statusAnnouncement}
       </div>
 
+      <TemplateInputsDialog
+        template={pendingTemplate}
+        onSubmit={submitTemplateInputs}
+        onCancel={cancelTemplateInputs}
+      />
+
       {showWelcome && (
         <Suspense fallback={<div className="loading-placeholder">Loading...</div>}>
           <WelcomeScreen
@@ -696,7 +735,7 @@ function App(): React.ReactElement {
             onStartFromScratch={welcomeHandlers.handleCreateWorkflowFromWelcome}
             onLoadWorkflow={welcomeHandlers.handleLoadWorkflowFromWelcome}
             onLoadTemplate={
-              welcomeHandlers.handleLoadTemplate as unknown as (t: {
+              requestTemplate as unknown as (t: {
                 id: string;
                 name: string;
                 description: string;
@@ -748,7 +787,10 @@ function App(): React.ReactElement {
             isValidConnection={(params) =>
               ['type-mismatch', 'unique-handles', 'data-flow', 'data-type-match'].every((name) =>
                 getValidator(name)({
-                  ...params,
+                  source: params.source,
+                  target: params.target,
+                  sourceHandle: params.sourceHandle ?? null,
+                  targetHandle: params.targetHandle ?? null,
                   sourceHandleType: 'output',
                   targetHandleType: 'input',
                 })
@@ -859,7 +901,7 @@ function App(): React.ReactElement {
           canRedo={canRedo}
           hasSelection={hasSelection}
           hasGroupSelected={hasGroupSelected}
-          onRun={() => runWorkflow()}
+          onRun={(options) => runWorkflow(options)}
           onStop={stopWorkflow}
           onRetryFailed={handleRetryFailed}
           onOpenOutputs={() => setShowCanvasGallery(true)}

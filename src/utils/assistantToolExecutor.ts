@@ -1,4 +1,4 @@
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 import { nodeCreators, nodeTypes } from '../nodes';
 import { validateEdges, type EdgeValidationError } from './handleValidation';
 import type { EdgeSpec, NodeSpec } from './assistantTools';
@@ -239,6 +239,11 @@ const getHandlesForNode = (nodeType: string): Handle[] =>
   (nodeTypes as Record<string, { defaultData?: { handles?: Handle[] } }>)?.[nodeType]?.defaultData
     ?.handles || [];
 
+/** What a node's output carries when its port is typed "any". */
+const PRODUCED_TYPES: Record<string, string> = {
+  audio: 'audio',
+};
+
 const pickHandle = (
   handles: Handle[],
   direction: 'input' | 'output',
@@ -252,6 +257,12 @@ const pickHandle = (
   });
 
   if (dataType) {
+    // A node's first port is its general one: use it whenever it takes the
+    // type, and a named port (reference, audio...) only when it does not.
+    const first = filtered[0];
+    if (first && (first.dataType === dataType || first.dataType === 'any' || !first.dataType)) {
+      return first.id;
+    }
     const match = filtered.find((handle) => handle.dataType === dataType);
     if (match) return match.id;
   }
@@ -294,11 +305,14 @@ const buildEdge = ({ edgeSpec, nodesById }: BuildEdgeParams): BuildEdgeResult =>
   const targetHandles = getHandlesForNode(targetNode.type as string);
   const inferredType = (() => {
     if (edgeSpec.dataType) return edgeSpec.dataType;
-    if (edgeSpec.sourceHandle) {
-      const source = sourceHandles.find((handle) => handle.id === edgeSpec.sourceHandle);
-      return source?.dataType || null;
-    }
-    return null;
+    const source = edgeSpec.sourceHandle
+      ? sourceHandles.find((handle) => handle.id === edgeSpec.sourceHandle)
+      : undefined;
+    if (source?.dataType && source.dataType !== 'any') return source.dataType;
+    // An output typed "any" still carries what its node makes.
+    const produced = PRODUCED_TYPES[sourceNode.type as string];
+    if (produced) return produced;
+    return edgeSpec.sourceHandle ? source?.dataType || null : null;
   })();
   const sourceHandle =
     edgeSpec.sourceHandle || pickHandle(sourceHandles, 'output', inferredType || undefined);

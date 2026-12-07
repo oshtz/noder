@@ -10,7 +10,7 @@ import {
   getGlobalNodesRef,
   getGlobalEdgesRef,
 } from './WorkflowContext';
-import type { Node, Edge } from 'reactflow';
+import type { Node, Edge } from '@xyflow/react';
 
 describe('WorkflowContext', () => {
   const mockNodes: Node[] = [

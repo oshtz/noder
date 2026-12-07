@@ -7,12 +7,13 @@ import React, {
   KeyboardEvent,
   CSSProperties,
 } from 'react';
-import { Position, Handle, useEdges, Edge } from 'reactflow';
-import { NodeResizer } from '@reactflow/node-resizer';
+import { Position, Handle, useEdges, Edge } from '@xyflow/react';
+import { NodeResizer } from '@xyflow/react';
 import { IoIosAddCircle } from 'react-icons/io';
 import { HANDLE_TYPES, HandleDataType } from '../../constants/handleTypes';
 import { emit, on } from '../../utils/eventBus';
-import '@reactflow/node-resizer/dist/style.css';
+import { updateNodeData } from '../../utils/nodeData';
+import { getEffectiveChipId } from '../../utils/chips';
 
 // =============================================================================
 // Types
@@ -123,21 +124,16 @@ export const createNode = ({
 
 const ChipNode: React.FC<ChipNodeProps> = ({ id, data, selected = false }) => {
   const edges = useEdges();
-  const [content, setContent] = useState(data.content || '');
-  const [chipId, setChipId] = useState(data.chipId || '');
+  // Content and chip id live in node data; edits go through updateNodeData.
+  const content = data.content || '';
+  const chipId = data.chipId || '';
   const [isHovered, setIsHovered] = useState(false);
   const [isEditingChipId, setIsEditingChipId] = useState(false);
   const inputRef = useRef<HTMLDivElement>(null);
   const chipIdInputRef = useRef<HTMLInputElement>(null);
-  const hasInitializedInputRef = useRef(false);
 
-  // Generate default chipId from node id if not set
-  const effectiveChipId =
-    chipId ||
-    id
-      .replace(/[^a-zA-Z0-9]/g, '')
-      .slice(0, 8)
-      .toUpperCase();
+  // Default chip id comes from the node id
+  const effectiveChipId = getEffectiveChipId(id, chipId);
 
   // Define dispatchOutput with useCallback so it can be used in effects
   const dispatchOutput = useCallback(
@@ -162,13 +158,6 @@ const ChipNode: React.FC<ChipNodeProps> = ({ id, data, selected = false }) => {
           content: payload,
         });
       });
-
-      // Emit global chip update for any listeners
-      emit('chipUpdated', {
-        nodeId: id,
-        chipId: chipIdValue,
-        content: value,
-      });
     },
     [edges, id]
   );
@@ -181,32 +170,15 @@ const ChipNode: React.FC<ChipNodeProps> = ({ id, data, selected = false }) => {
     }
   }, [isEditingChipId]);
 
-  // Dispatch output when content or chipId changes
+  // Tell connected nodes when content or chipId changes
   useEffect(() => {
-    (data as ChipNodeData).content = content;
-    (data as ChipNodeData).chipId = effectiveChipId;
     dispatchOutput(content, effectiveChipId);
-  }, [content, effectiveChipId, dispatchOutput, data]);
+  }, [content, effectiveChipId, dispatchOutput]);
 
-  // Sync with external data changes
+  // Show content that changed from outside the input (load, undo, upstream text).
+  // While typing, the input already shows it, so the caret is left alone.
   useEffect(() => {
-    if (data.content !== undefined && data.content !== content) {
-      setContent(data.content || '');
-      if (inputRef.current && inputRef.current.innerText !== data.content) {
-        inputRef.current.innerText = data.content || '';
-      }
-    }
-    if (data.chipId !== undefined && data.chipId !== chipId) {
-      setChipId(data.chipId || '');
-    }
-  }, [data.content, data.chipId, content, chipId]);
-
-  // Set initial content on mount
-  useEffect(() => {
-    if (hasInitializedInputRef.current) return;
-    hasInitializedInputRef.current = true;
-
-    if (inputRef.current && content) {
+    if (inputRef.current && inputRef.current.innerText !== content) {
       inputRef.current.innerText = content;
     }
   }, [content]);
@@ -223,17 +195,12 @@ const ChipNode: React.FC<ChipNodeProps> = ({ id, data, selected = false }) => {
       const nextValue = String(contentPayload.value ?? '');
       if (nextValue === content) return;
 
-      setContent(nextValue);
-      (data as ChipNodeData).content = nextValue;
-
-      if (inputRef.current && inputRef.current.innerText !== nextValue) {
-        inputRef.current.innerText = nextValue;
-      }
+      updateNodeData(id, { content: nextValue });
     };
 
     const off = on('nodeContentChanged', handleNodeContentChanged as (event: unknown) => void);
     return () => off();
-  }, [content, data, id]);
+  }, [content, id]);
 
   // Listen for edge changes to dispatch when newly connected
   useEffect(() => {
@@ -257,7 +224,7 @@ const ChipNode: React.FC<ChipNodeProps> = ({ id, data, selected = false }) => {
   const handleChipIdChange = (e: ChangeEvent<HTMLInputElement>): void => {
     // Sanitize as user types - only allow alphanumeric and underscore
     const sanitized = e.target.value.replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase();
-    setChipId(sanitized);
+    updateNodeData(id, { chipId: sanitized }, { history: true });
   };
 
   const handleChipIdBlur = (): void => {
@@ -360,7 +327,13 @@ const ChipNode: React.FC<ChipNodeProps> = ({ id, data, selected = false }) => {
         className="chip-input nodrag"
         contentEditable
         suppressContentEditableWarning
-        onInput={(e) => setContent((e.currentTarget as HTMLDivElement).innerText || '')}
+        onInput={(e) =>
+          updateNodeData(
+            id,
+            { content: (e.currentTarget as HTMLDivElement).innerText || '' },
+            { history: true }
+          )
+        }
         data-placeholder="value..."
         style={{
           width: 'calc(100% - 24px)',
@@ -391,7 +364,8 @@ const ChipNode: React.FC<ChipNodeProps> = ({ id, data, selected = false }) => {
           height: 32,
           border: 'none',
           background: 'transparent',
-          left: '-45px',
+          // React Flow centres the handle on the node's edge; this is its middle.
+          left: '-29px',
           transition: 'opacity 0.2s ease-in-out',
           opacity: isHovered || selected ? 1 : 0,
         }}
@@ -419,7 +393,7 @@ const ChipNode: React.FC<ChipNodeProps> = ({ id, data, selected = false }) => {
           height: 32,
           border: 'none',
           background: 'transparent',
-          right: '-45px',
+          right: '-29px',
           transition: 'opacity 0.2s ease-in-out',
           opacity: isHovered || selected ? 1 : 0,
         }}

@@ -12,6 +12,10 @@ import type { NodeSchemaDefinition } from '../nodes/nodeSchemas';
 interface ImageNodeSettingsProps {
   nodeType: string;
   formState: ImageFormState;
+  /** The copyable subset of the form (no run results). */
+  settings: Record<string, unknown>;
+  /** False when the model's provider publishes no per-model parameters. */
+  hasModelSchema?: boolean;
   activeDefinition: NodeSchemaDefinition & { allowPassthrough?: boolean };
   schemaStatus: SchemaStatus;
   schemaError: string | null;
@@ -20,8 +24,8 @@ interface ImageNodeSettingsProps {
   showChipPreview: boolean;
   connectedImagePreviews: ConnectedImagePreview[];
   isProcessing: boolean;
-  onFormChange: (next: ImageFormState) => void;
-  onApplyClipboard: (values: ImageFormState) => void;
+  onFormChange: (next: Record<string, unknown>) => void;
+  onApplyClipboard: (values: Record<string, unknown>) => void;
   onToggleChipPreview: () => void;
   onRefreshSchema: () => void;
   onGenerate: () => void;
@@ -35,6 +39,8 @@ interface ImageNodeSettingsProps {
 export const ImageNodeSettings: React.FC<ImageNodeSettingsProps> = ({
   nodeType,
   formState,
+  settings,
+  hasModelSchema = true,
   activeDefinition,
   schemaStatus,
   schemaError,
@@ -52,7 +58,7 @@ export const ImageNodeSettings: React.FC<ImageNodeSettingsProps> = ({
 }) => {
   return (
     <>
-      <NodeSettingsClipboard nodeType={nodeType} values={formState} onApply={onApplyClipboard} />
+      <NodeSettingsClipboard nodeType={nodeType} values={settings} onApply={onApplyClipboard} />
 
       {hasChipsConnected && (
         <div
@@ -101,22 +107,24 @@ export const ImageNodeSettings: React.FC<ImageNodeSettingsProps> = ({
         </div>
       )}
 
-      <button
-        onClick={onRefreshSchema}
-        style={{
-          fontSize: '11px',
-          padding: '4px 8px',
-          marginBottom: '8px',
-          background: 'transparent',
-          border: '1px solid var(--border-color, #444)',
-          borderRadius: '4px',
-          color: 'var(--text-color)',
-          cursor: 'pointer',
-          opacity: 0.7,
-        }}
-      >
-        Refresh Model Schema
-      </button>
+      {hasModelSchema && (
+        <button
+          onClick={onRefreshSchema}
+          style={{
+            fontSize: '11px',
+            padding: '4px 8px',
+            marginBottom: '8px',
+            background: 'transparent',
+            border: '1px solid var(--border-color, #444)',
+            borderRadius: '4px',
+            color: 'var(--text-color)',
+            cursor: 'pointer',
+            opacity: 0.7,
+          }}
+        >
+          Refresh Model Schema
+        </button>
+      )}
 
       <SchemaForm
         definition={activeDefinition}

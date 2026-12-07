@@ -39,6 +39,8 @@ export interface SettingsState {
 
   // Paths
   defaultSaveLocation: string;
+  /** Where ffmpeg is, when it is not on the PATH. Empty = find it automatically. */
+  ffmpegPath: string;
 
   // UI Preferences
   showTemplates: boolean;
@@ -79,6 +81,7 @@ export interface SettingsActions {
   setOllamaBaseUrl: (value: string) => void;
   setLmStudioBaseUrl: (value: string) => void;
   setDefaultSaveLocation: (value: string) => void;
+  setFfmpegPath: (value: string) => void;
   setShowTemplates: (value: boolean) => void;
   setShowAssistantPanel: (value: boolean) => void;
   setShowEditorToolbar: (value: boolean) => void;
@@ -130,6 +133,7 @@ const DEFAULT_SETTINGS: SettingsState = {
 
   // Paths
   defaultSaveLocation: 'Downloads/noder',
+  ffmpegPath: '',
 
   // UI Preferences
   showTemplates: true,
@@ -207,6 +211,10 @@ export const useSettingsStore = create<SettingsStore>()(
       // Path setters
       setDefaultSaveLocation: (value) => {
         set({ defaultSaveLocation: value });
+        get().saveToTauri();
+      },
+      setFfmpegPath: (value) => {
+        set({ ffmpegPath: value });
         get().saveToTauri();
       },
 
@@ -338,6 +346,7 @@ export const useSettingsStore = create<SettingsStore>()(
           ollamaBaseUrl: DEFAULT_SETTINGS.ollamaBaseUrl,
           lmStudioBaseUrl: DEFAULT_SETTINGS.lmStudioBaseUrl,
           defaultSaveLocation: DEFAULT_SETTINGS.defaultSaveLocation,
+          ffmpegPath: DEFAULT_SETTINGS.ffmpegPath,
           showTemplates: DEFAULT_SETTINGS.showTemplates,
           showAssistantPanel: DEFAULT_SETTINGS.showAssistantPanel,
           showEditorToolbar: DEFAULT_SETTINGS.showEditorToolbar,
@@ -386,6 +395,7 @@ export const useSettingsStore = create<SettingsStore>()(
             // Paths
             defaultSaveLocation:
               settings.default_save_location || DEFAULT_SETTINGS.defaultSaveLocation,
+            ffmpegPath: settings.ffmpeg_path || DEFAULT_SETTINGS.ffmpegPath,
 
             // UI Preferences
             showTemplates:
@@ -484,6 +494,7 @@ export const useSettingsStore = create<SettingsStore>()(
                   // Paths
                   default_save_location:
                     state.defaultSaveLocation || DEFAULT_SETTINGS.defaultSaveLocation,
+                  ffmpeg_path: state.ffmpegPath.trim() || null,
 
                   // UI Preferences
                   show_templates: state.showTemplates,

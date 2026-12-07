@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Position } from 'reactflow';
+import { Position } from '@xyflow/react';
 import BaseNode from '../../components/BaseNode';
 import { HANDLE_TYPES, HandleDataType } from '../../constants/handleTypes';
 import { emit, on } from '../../utils/eventBus';
+import { updateNodeData } from '../../utils/nodeData';
 
 import { logger } from '../../utils/logger';
 // =============================================================================
@@ -102,7 +103,8 @@ export const createNode = ({
 // =============================================================================
 
 const DisplayTextNode: React.FC<DisplayTextNodeProps> = ({ id, data, selected, className }) => {
-  const [content, setContent] = useState(data.content);
+  // Shown text lives in node data so it is saved with the workflow.
+  const content = data.content;
   const [isWaiting, _setIsWaiting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isBlinking, setIsBlinking] = useState(false);
@@ -131,7 +133,7 @@ const DisplayTextNode: React.FC<DisplayTextNodeProps> = ({ id, data, selected, c
       ) {
         logger.debug('Display node updating content:', contentPayload.value);
         setError(null);
-        setContent(contentPayload.value);
+        updateNodeData(id, { content: contentPayload.value });
 
         // Start blinking animation: blink twice (1s total if CSS is 0.5s per blink)
         setIsBlinking(true);
