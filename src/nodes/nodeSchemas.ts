@@ -71,6 +71,7 @@ export interface Handle {
 export type NodeType =
   | 'text'
   | 'image'
+  | 'comfyui'
   | 'upscaler'
   | 'video'
   | 'audio'
@@ -751,6 +752,20 @@ const mediaOut = (dataType: string): Handle => ({
   style: { top: '50%' },
 });
 
+const comfyDefinition = buildSchema({
+  type: 'comfyui' as const,
+  title: 'ComfyUI',
+  fields: [
+    { key: 'model', label: 'Workflow', type: 'text' },
+    { key: 'promptField', label: 'Prompt field', type: 'text' },
+    { key: 'prompt', label: 'Prompt override', type: 'textarea' },
+    { key: 'seedField', label: 'Seed field', type: 'text' },
+    { key: 'seed', label: 'Seed override', type: 'text' },
+    { key: 'outputId', label: 'Image output', type: 'text' },
+  ],
+  handles: [mediaIn(HANDLE_TYPES.TEXT.dataType, '50%'), mediaOut(HANDLE_TYPES.IMAGE.dataType)],
+});
+
 const listDefinition = buildSchema({
   type: 'list' as const,
   title: 'List',
@@ -917,6 +932,7 @@ const trimClipDefinition = buildSchema({
 export const NODE_SCHEMAS: Record<NodeType, BuiltNodeSchema> = {
   [textDefinition.type]: textDefinition,
   [imageDefinition.type]: imageDefinition,
+  [comfyDefinition.type]: comfyDefinition,
   [upscalerDefinition.type]: upscalerDefinition,
   [videoDefinition.type]: videoDefinition,
   [audioDefinition.type]: audioDefinition,

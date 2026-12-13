@@ -127,6 +127,16 @@ function notifySubscribers(cacheKey: string, models: FalModel[]): void {
 // Public API
 // =============================================================================
 
+/** Read the picker’s rates without starting a fetch during run preview. */
+export function getCachedFalPricing(endpoint: string): FalModel['pricing'] {
+  for (const entry of modelListCache.values()) {
+    if (Date.now() - entry.timestamp >= CACHE_TTL_MS) continue;
+    const model = entry.models.find((item) => item.endpoint_id === endpoint);
+    if (model?.pricing) return model.pricing;
+  }
+  return undefined;
+}
+
 /**
  * Get cached models or fetch if not available.
  */

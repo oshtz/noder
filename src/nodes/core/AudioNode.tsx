@@ -124,7 +124,7 @@ export const createNode = ({
 
 const AudioNode: React.FC<AudioNodeProps> = ({ id, data, selected = false }) => {
   const { formState, settings, setField, applyForm } = useNodeForm<FormState>(id, definition, data);
-  const { isProcessing, error, handleGenerate } = useNodeRun(id, data);
+  const { isProcessing, error, handleGenerate, regenerateItems } = useNodeRun(id, data);
   const { hasChipsConnected, promptWithChips } = useChipPreview(id, formState.prompt);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState<boolean>(false);
   const [showChipPreview, setShowChipPreview] = useState<boolean>(true);
@@ -174,7 +174,7 @@ const AudioNode: React.FC<AudioNodeProps> = ({ id, data, selected = false }) => 
           modelType="audio"
           placeholder="Search for audio models..."
         />
-        <OutputStrip results={results} kind="audio" />
+        <OutputStrip results={results} onRegenerate={regenerateItems} kind="audio" />
         <div
           style={{
             position: 'absolute',

@@ -280,6 +280,13 @@ describe('database', () => {
       expect(mockSelect).toHaveBeenCalledWith(expect.any(String), ['https://cdn/a.mp4']);
     });
 
+    it('recognizes native images already saved at their original path', async () => {
+      const path = 'C:\\outputs\\noder-comfyui-1.png';
+      mockSelect.mockResolvedValue([{ original_url: path, value: path }]);
+      const { findLocalCopies } = await import('./database');
+      expect(await findLocalCopies([path])).toEqual({ [path]: path });
+    });
+
     it('ignores a row whose "copy" is the URL itself (the download failed)', async () => {
       mockSelect.mockResolvedValue([
         { original_url: 'https://cdn/a.mp4', value: 'https://cdn/a.mp4' },
@@ -288,6 +295,28 @@ describe('database', () => {
 
       expect(await findLocalCopies(['https://cdn/a.mp4'])).toEqual({});
     });
+  });
+
+  it('migrates legacy outputs once even when the gallery and recovery open together', async () => {
+    mockSelect.mockResolvedValue([{ name: 'original_url' }]);
+    const { getBatchOutputs, getOutputs, setOutputPinned } = await import('./database');
+    await Promise.all([
+      getBatchOutputs('batch', 'shots'),
+      getOutputs({ pinnedOnly: true, limit: 20 }),
+    ]);
+    expect(mockLoad).toHaveBeenCalledTimes(1);
+    const migrations = mockExecute.mock.calls
+      .map(([sql]) => sql)
+      .filter((sql) => sql.startsWith('ALTER'));
+    expect(migrations).toHaveLength(4);
+    expect(migrations.join(' ')).not.toContain('original_url');
+    expect(mockSelect).toHaveBeenCalledWith(expect.stringContaining('WHERE pinned = 1'), [20]);
+    expect(mockSelect).toHaveBeenCalledWith(
+      expect.stringContaining('WHERE batch_id = ? AND node_id = ?'),
+      ['batch', 'shots']
+    );
+    await setOutputPinned(42, true);
+    expect(mockExecute).toHaveBeenCalledWith('UPDATE outputs SET pinned = ? WHERE id = ?', [1, 42]);
   });
 
   describe('deleteOutput', () => {

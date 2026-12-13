@@ -114,7 +114,7 @@ export const createNode = ({
 
 const UpscalerNode: React.FC<UpscalerNodeProps> = ({ id, data, selected = false }) => {
   const { formState, settings, applyForm } = useNodeForm<FormState>(id, definition, data);
-  const { isProcessing, error, handleGenerate } = useNodeRun(id, data);
+  const { isProcessing, error, handleGenerate, regenerateItems } = useNodeRun(id, data);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState<boolean>(false);
   // An output that failed to load is hidden, not deleted: the file may be back later.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -148,7 +148,7 @@ const UpscalerNode: React.FC<UpscalerNodeProps> = ({ id, data, selected = false 
           modelType="upscaler"
           placeholder="Search for upscaler models..."
         />
-        <OutputStrip results={results} kind="image" />
+        <OutputStrip results={results} onRegenerate={regenerateItems} kind="image" />
         <div
           style={{
             position: 'absolute',

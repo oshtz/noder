@@ -654,14 +654,60 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
   pointer-events: none;
 }
 
-.output-strip > * {
+.output-strip-results,
+.output-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   pointer-events: auto;
+}
+
+.output-strip-results {
+  flex: 1 1 104px;
+  max-width: max-content;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.output-strip-results > * {
   flex: 0 0 auto;
+}
+
+.output-strip-actions button {
+  padding: 0 4px;
+  height: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.75);
+  color: #fff;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.output-strip-actions button:enabled:hover {
+  border-color: #fff;
+}
+
+.output-strip-actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.output-strip-results.selecting .output-strip-item.active {
+  position: relative;
+}
+
+.output-strip-results.selecting .output-strip-item.active::after {
+  content: '✓';
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 1px;
+  background: var(--primary-color, #6366f1);
 }
 
 .output-strip-label {

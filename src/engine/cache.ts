@@ -21,6 +21,8 @@ export interface ReuseOptions {
    * of a single-node run: the user is working from the result they can see.
    */
   allowUnkeyed?: boolean;
+  /** The executor can verify an expired URL against its saved copy. */
+  checkExpiry?: boolean;
   now?: number;
 }
 
@@ -53,7 +55,9 @@ export function getReusableValues(
 
   const values = getStoredValues(data);
   if (values.length === 0) return null;
-  if (isLikelyExpired(values, data?.lastRunAt, options.now)) return null;
+  if (options.checkExpiry !== false && isLikelyExpired(values, data?.lastRunAt, options.now)) {
+    return null;
+  }
 
   const storedKey = typeof data?.outputKey === 'string' ? data.outputKey : null;
   if (storedKey) return storedKey === requestKey ? values : null;

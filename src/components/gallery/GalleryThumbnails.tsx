@@ -50,7 +50,7 @@ export const GalleryThumbnails: React.FC<GalleryThumbnailsProps> = ({
   onLoadMore,
   databaseInitialized,
 }) => {
-  if (outputs.length <= 1) return null;
+  if (!outputs.length || (outputs.length === 1 && !(hasMore && databaseInitialized))) return null;
 
   return (
     <div className="gallery-thumbnails-container">

@@ -16,6 +16,19 @@ describe('useNodeRun', () => {
     expect(emit).toHaveBeenCalledWith('runNode', { nodeId: 'node-7' });
   });
 
+  it('sends selected list indices only when idle', () => {
+    const { result, rerender } = renderHook(
+      (processing) => useNodeRun('node-7', { isProcessing: processing }),
+      { initialProps: false }
+    );
+
+    act(() => result.current.regenerateItems?.([0, 2]));
+    expect(emit).toHaveBeenCalledWith('runNode', { nodeId: 'node-7', itemIndices: [0, 2] });
+
+    rerender(true);
+    expect(result.current.regenerateItems).toBeUndefined();
+  });
+
   it('reads run state from the node data', () => {
     const { result, rerender } = renderHook(
       (props: { data: Record<string, unknown> }) => useNodeRun('node-7', props.data),

@@ -13,7 +13,7 @@ describe('useErrorRecoveryHandlers', () => {
     mockSetNodes = vi.fn();
     mockRemoveFailedNode = vi.fn();
     mockClearFailedNodes = vi.fn();
-    mockRunWorkflow = vi.fn();
+    mockRunWorkflow = vi.fn((options) => options.onStart?.());
   });
 
   const createConfig = (
@@ -24,6 +24,22 @@ describe('useErrorRecoveryHandlers', () => {
     clearFailedNodes: mockClearFailedNodes,
     runWorkflow: mockRunWorkflow,
     ...overrides,
+  });
+
+  it('keeps failed nodes and their errors when the run preview is canceled', () => {
+    const runWorkflow = vi.fn();
+    const { result } = renderHook(() => useErrorRecoveryHandlers(createConfig({ runWorkflow })));
+
+    act(() => {
+      result.current.handleRetryNode('node-1');
+      result.current.handleRetryAll();
+      result.current.handleSkipErrors();
+    });
+
+    expect(runWorkflow).toHaveBeenCalledTimes(3);
+    expect(mockRemoveFailedNode).not.toHaveBeenCalled();
+    expect(mockClearFailedNodes).not.toHaveBeenCalled();
+    expect(mockSetNodes).not.toHaveBeenCalled();
   });
 
   describe('handleRetryNode', () => {
@@ -77,6 +93,7 @@ describe('useErrorRecoveryHandlers', () => {
       expect(mockRunWorkflow).toHaveBeenCalledWith({
         trigger: 'retry-node',
         resume: true,
+        onStart: expect.any(Function),
         retryNodeIds: ['node-1'],
       });
     });
@@ -152,6 +169,7 @@ describe('useErrorRecoveryHandlers', () => {
       expect(mockRunWorkflow).toHaveBeenCalledWith({
         trigger: 'retry-all',
         resume: true,
+        onStart: expect.any(Function),
         retryFailed: true,
       });
     });
@@ -199,6 +217,7 @@ describe('useErrorRecoveryHandlers', () => {
       expect(mockRunWorkflow).toHaveBeenCalledWith({
         trigger: 'skip-errors',
         resume: true,
+        onStart: expect.any(Function),
         skipFailed: true,
         continueOnError: true,
       });

@@ -83,7 +83,7 @@ const VideoNode: React.FC<VideoNodeProps> = ({ id, data, selected = false }) => 
     definition,
     data
   );
-  const { isProcessing, error, handleGenerate } = useNodeRun(id, data);
+  const { isProcessing, error, handleGenerate, regenerateItems } = useNodeRun(id, data);
   const { hasChipsConnected, promptWithChips } = useChipPreview(id, formState.prompt);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   const [showChipPreview, setShowChipPreview] = useState(true);
@@ -134,7 +134,7 @@ const VideoNode: React.FC<VideoNodeProps> = ({ id, data, selected = false }) => 
           modelType="video"
           placeholder="Search for video models..."
         />
-        <OutputStrip results={results} kind="video" />
+        <OutputStrip results={results} onRegenerate={regenerateItems} kind="video" />
 
         <div
           style={{

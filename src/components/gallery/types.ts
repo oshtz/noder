@@ -13,11 +13,18 @@ export interface Output {
   prompt?: string;
   model?: string;
   timestamp?: string | number;
+  pinned?: number;
+  recipe?: string | null;
 }
 
 export interface Database {
   isInitialized: boolean;
-  getOutputs: (options: { limit: number; offset: number }) => Promise<Output[]>;
+  getOutputs: (options: {
+    limit: number;
+    offset: number;
+    pinnedOnly?: boolean;
+  }) => Promise<Output[]>;
+  setOutputPinned?: (id: number, pinned: boolean) => Promise<void>;
   deleteOutput: (id: string) => Promise<void>;
 }
 

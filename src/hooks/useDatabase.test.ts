@@ -8,6 +8,7 @@ vi.mock('../utils/database', () => ({
   saveOutput: vi.fn(),
   getOutputs: vi.fn(),
   getOutputById: vi.fn(),
+  setOutputPinned: vi.fn(),
   deleteOutput: vi.fn(),
   clearAllOutputs: vi.fn(),
   getOutputStats: vi.fn(),

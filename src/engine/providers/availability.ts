@@ -15,6 +15,7 @@ export function getProviderAvailability(): Record<ProviderId, boolean> {
     anthropic: !!settings.anthropicApiKey,
     google: !!settings.geminiApiKey,
     ollama: !!settings.ollamaBaseUrl,
+    comfyui: !!settings.comfyuiBaseUrl?.trim(),
     lmstudio: !!settings.lmStudioBaseUrl,
   };
 }

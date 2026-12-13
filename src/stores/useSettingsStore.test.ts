@@ -47,6 +47,7 @@ describe('useSettingsStore', () => {
       geminiApiKey: '',
       ollamaBaseUrl: 'http://localhost:11434',
       lmStudioBaseUrl: 'http://localhost:1234',
+      comfyuiBaseUrl: '',
       defaultSaveLocation: 'Downloads/noder',
       showTemplates: true,
       showAssistantPanel: true,
@@ -77,6 +78,7 @@ describe('useSettingsStore', () => {
       expect(state.replicateApiKey).toBe('');
       expect(state.ollamaBaseUrl).toBe('http://localhost:11434');
       expect(state.lmStudioBaseUrl).toBe('http://localhost:1234');
+      expect(state.comfyuiBaseUrl).toBe('');
       expect(state.defaultSaveLocation).toBe('Downloads/noder');
       expect(state.showTemplates).toBe(true);
       expect(state.showAssistantPanel).toBe(true);
@@ -274,6 +276,7 @@ describe('useSettingsStore', () => {
         openai_api_key: 'loaded-openai-key',
         replicate_api_key: 'loaded-replicate-key',
         ollama_base_url: 'http://custom:11434',
+        comfyui_base_url: 'http://custom:8188',
         show_templates: false,
         show_assistant_panel: false,
         edge_type: 'straight',
@@ -287,6 +290,7 @@ describe('useSettingsStore', () => {
       expect(state.openaiApiKey).toBe('loaded-openai-key');
       expect(state.replicateApiKey).toBe('loaded-replicate-key');
       expect(state.ollamaBaseUrl).toBe('http://custom:11434');
+      expect(state.comfyuiBaseUrl).toBe('http://custom:8188');
       expect(state.showTemplates).toBe(false);
       expect(state.showAssistantPanel).toBe(false);
       expect(state.edgeType).toBe('straight');
@@ -303,6 +307,7 @@ describe('useSettingsStore', () => {
       const state = useSettingsStore.getState();
       expect(state.isLoaded).toBe(true);
       expect(state.ollamaBaseUrl).toBe('http://localhost:11434');
+      expect(state.comfyuiBaseUrl).toBe('');
       expect(state.showTemplates).toBe(true);
     });
 
@@ -326,6 +331,21 @@ describe('useSettingsStore', () => {
   });
 
   describe('saveToTauri', () => {
+    it('saves a trimmed ComfyUI URL and disables it when cleared', async () => {
+      useSettingsStore.setState({ isLoaded: true });
+      useSettingsStore.getState().setComfyuiBaseUrl(' http://custom:8188 ');
+      await vi.advanceTimersByTimeAsync(600);
+      expect(mockInvoke).toHaveBeenLastCalledWith('save_settings', {
+        settings: expect.objectContaining({ comfyui_base_url: 'http://custom:8188' }),
+      });
+
+      useSettingsStore.getState().setComfyuiBaseUrl(' ');
+      await vi.advanceTimersByTimeAsync(600);
+      expect(mockInvoke).toHaveBeenLastCalledWith('save_settings', {
+        settings: expect.objectContaining({ comfyui_base_url: null }),
+      });
+    });
+
     it('should not save if not loaded', async () => {
       useSettingsStore.setState({ isLoaded: false });
       await useSettingsStore.getState().saveToTauri();

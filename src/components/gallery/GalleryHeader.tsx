@@ -1,6 +1,7 @@
 import React, { ChangeEvent } from 'react';
 import {
   FaSearch,
+  FaThumbtack,
   FaImage,
   FaPlay,
   FaMusic,
@@ -20,6 +21,8 @@ interface GalleryHeaderProps {
   totalCount: number;
   searchQuery: string;
   onSearchChange: (query: string) => void;
+  pinnedOnly: boolean;
+  onTogglePinned?: () => void;
   filterType: FilterType;
   onFilterChange: (filter: FilterType) => void;
   viewMode: ViewMode;
@@ -38,6 +41,8 @@ export const GalleryHeader: React.FC<GalleryHeaderProps> = ({
   totalCount,
   searchQuery,
   onSearchChange,
+  pinnedOnly,
+  onTogglePinned,
   filterType,
   onFilterChange,
   viewMode,
@@ -107,6 +112,17 @@ export const GalleryHeader: React.FC<GalleryHeaderProps> = ({
             <FaMusic size={14} />
           </button>
         </div>
+        {onTogglePinned && (
+          <button
+            className={`filter-btn ${pinnedOnly ? 'active' : ''}`}
+            onClick={onTogglePinned}
+            aria-pressed={pinnedOnly}
+            title="Show pinned outputs only"
+          >
+            <FaThumbtack size={12} />
+            Pinned
+          </button>
+        )}
       </div>
       <div className="gallery-controls">
         <button

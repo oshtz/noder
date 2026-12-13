@@ -98,7 +98,7 @@ const TextNode: React.FC<TextNodeProps> = ({ id, data, selected = false }) => {
     definition,
     data
   );
-  const { isProcessing, error, handleGenerate } = useNodeRun(id, data);
+  const { isProcessing, error, handleGenerate, regenerateItems } = useNodeRun(id, data);
   const { hasChipsConnected, promptWithChips } = useChipPreview(id, formState.prompt);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   const [showChipPreview, setShowChipPreview] = useState(true);
@@ -133,7 +133,7 @@ const TextNode: React.FC<TextNodeProps> = ({ id, data, selected = false }) => {
           modelType="text"
           placeholder="Search for text models..."
         />
-        <OutputStrip results={results} kind="text" />
+        <OutputStrip results={results} onRegenerate={regenerateItems} kind="text" />
 
         <div
           style={{

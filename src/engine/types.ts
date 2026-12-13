@@ -6,6 +6,8 @@
  * go through it.
  */
 
+import type { ComfyGraph } from './comfyGraph';
+
 /** Every backend a node can run on. */
 export type ProviderId =
   | 'replicate'
@@ -15,13 +17,14 @@ export type ProviderId =
   | 'anthropic'
   | 'google'
   | 'ollama'
-  | 'lmstudio';
+  | 'lmstudio'
+  | 'comfyui';
 
 /** What a generation node produces. */
 export type OutputDataType = 'text' | 'image' | 'video' | 'audio';
 
 /** Node types that call a provider. */
-export type GenerationKind = 'text' | 'image' | 'video' | 'audio' | 'upscaler';
+export type GenerationKind = 'text' | 'image' | 'video' | 'audio' | 'upscaler' | 'comfyui';
 
 export type ChatContentPart =
   | { type: 'text'; text: string }
@@ -41,6 +44,16 @@ export interface ChatRequest {
 
 /** A fully resolved provider request, ready to run (and to hash for caching). */
 export type PreparedRequest =
+  | {
+      mode: 'comfyui';
+      provider: 'comfyui';
+      model: string;
+      outputType: 'image';
+      server: string;
+      graph: ComfyGraph;
+      prompt: string;
+      outputId: string;
+    }
   | {
       mode: 'chat';
       provider: ProviderId;
@@ -66,7 +79,7 @@ export interface RunHooks {
 }
 
 export interface ProviderResult {
-  /** All outputs: one string for text, one URL (or data URL) per media file. */
+  /** All outputs: one string for text, one URL or local path per media file. */
   values: string[];
   /** Provider-side id of the request, when there is one. */
   id?: string;

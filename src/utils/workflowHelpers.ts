@@ -251,7 +251,7 @@ export const isImageFile = (filename: string): boolean => {
  * Gets the output type from a node type
  */
 export const getOutputTypeFromNodeType = (nodeType: string): string => {
-  if (nodeType === 'upscaler' || nodeType.includes('image')) {
+  if (nodeType === 'comfyui' || nodeType === 'upscaler' || nodeType.includes('image')) {
     return 'image';
   }
   if (nodeType.includes('video')) {

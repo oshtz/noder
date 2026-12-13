@@ -312,6 +312,7 @@ describe('PROVIDER_LABELS', () => {
       google: 'Google Gemini',
       ollama: 'Ollama',
       lmstudio: 'LM Studio',
+      comfyui: 'ComfyUI',
     });
   });
 });

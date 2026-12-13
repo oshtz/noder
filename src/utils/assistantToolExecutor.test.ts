@@ -481,6 +481,28 @@ describe('assistantToolExecutor', () => {
   });
 
   describe('workflow_get_node tool', () => {
+    it('keeps imported ComfyUI graphs out of assistant reads and writes', async () => {
+      const data = { model: 'photo.json', comfyGraph: { private: 'private-path' } };
+      mockConfig.getNodes.mockReturnValue([
+        { id: 'c', type: 'comfyui', position: { x: 0, y: 0 }, data },
+      ]);
+      mockConfig.getEdges.mockReturnValue([]);
+      const executor = createToolExecutor(mockConfig);
+      const call = (name: string) =>
+        executor.executeToolCall({
+          function: { name, arguments: JSON.stringify({ nodeId: 'c', include_data: true, data }) },
+        });
+      for (const name of ['workflow_get_state', 'workflow_get_node']) {
+        const result = JSON.stringify(await call(name));
+        expect(result).toContain('photo.json');
+        expect(result).not.toContain('private-path');
+      }
+      expect(await call('workflow_update_node')).toMatchObject({
+        error: expect.stringContaining('canvas'),
+      });
+      expect(data.comfyGraph.private).toBe('private-path');
+    });
+
     it('should return detailed node information', async () => {
       mockConfig.getNodes.mockReturnValue([
         { id: 'n1', type: 'text', position: { x: 100, y: 200 }, data: { title: 'My Node' } },

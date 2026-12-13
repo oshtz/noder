@@ -82,6 +82,7 @@ export function useConnectedImages(nodeId: string, handleId = 'in'): ConnectedIm
         const data = (source.data || {}) as Record<string, unknown>;
         const isImageSource =
           source.type === 'image' ||
+          source.type === 'comfyui' ||
           source.type === 'upscaler' ||
           (source.type === 'media' && (data.mediaType ?? 'image') === 'image');
         if (!isImageSource) return;
@@ -91,7 +92,7 @@ export function useConnectedImages(nodeId: string, handleId = 'in'): ConnectedIm
           title: asUrl(data.customTitle) || asUrl(data.title) || source.type || source.id,
           url:
             previews[source.id] ||
-            asUrl(data.output) ||
+            (source.type !== 'comfyui' && asUrl(data.output)) ||
             (mediaPath && /^(data:|https?:\/\/)/.test(mediaPath) ? mediaPath : null) ||
             asUrl(data.imageUrl),
         });

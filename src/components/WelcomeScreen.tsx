@@ -29,7 +29,7 @@ import {
 } from 'react-icons/fa';
 import { IconType } from 'react-icons';
 import './WelcomeScreen.css';
-import noderLogo from '../../noderBG.png';
+import noderLogo from '../../src-tauri/icons/128x128@2x.png';
 import FaultyTerminal from './FaultyTerminal';
 import { useShowAssistantPanel } from '../stores/useSettingsStore';
 import { logger } from '../utils/logger';

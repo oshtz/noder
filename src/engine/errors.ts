@@ -80,3 +80,26 @@ export function getErrorMessage(error: unknown): string {
 export function normalizeError(error: unknown): Error {
   return error instanceof Error ? error : new Error(getErrorMessage(error));
 }
+
+/** Reject as soon as the signal aborts, even if the underlying call cannot be cancelled. */
+export function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(new RunCancelledError());
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}

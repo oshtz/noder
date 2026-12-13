@@ -74,6 +74,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // Service URLs
   ollama_base_url: 'http://localhost:11434',
   lm_studio_base_url: 'http://localhost:1234',
+  comfyui_base_url: null,
 
   // Paths
   default_save_location: 'Downloads/noder',

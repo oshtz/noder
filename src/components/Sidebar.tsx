@@ -45,6 +45,7 @@ import { invoke } from '../types/tauri';
 import { emit } from '../utils/eventBus';
 import {
   WORKFLOW_RENAMED_EVENT,
+  WORKFLOW_DELETED_EVENT,
   isWorkflowExistsError,
   type WorkflowRenamedDetail,
 } from '../hooks/useWorkflowPersistence';
@@ -108,6 +109,7 @@ interface TemplateIndicatorStyle {
 }
 
 interface SidebarProps {
+  onCreateVariation?: (output: Output) => void;
   onWorkflowLoad: (workflow: Workflow) => void;
   activeWorkflow: Workflow | null;
   hasUnsavedChanges: boolean;
@@ -169,6 +171,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   hasUnsavedChanges,
   onSave,
   workflowOutputs = [],
+  onCreateVariation,
   database = null,
   // Workflow actions (still needed for workflow tab in settings)
   onSaveWorkflow,
@@ -335,7 +338,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   const handleDelete = async (workflowId: string): Promise<void> => {
     const shouldDelete = await confirmAction({
       title: 'Delete Workflow',
-      message: 'This workflow will be permanently removed.',
+      message: 'This workflow and its saved versions will be permanently removed.',
       confirmLabel: 'Delete',
       tone: 'danger',
     });
@@ -361,6 +364,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       try {
         // 3. Call Tauri backend
         await invoke('delete_workflow', { id: workflowId });
+        emit(WORKFLOW_DELETED_EVENT, workflowId);
 
         // 4. If we deleted the active workflow, select another one if available
         if (isActiveWorkflow) {
@@ -496,7 +500,10 @@ const Sidebar: React.FC<SidebarProps> = ({
             {/* Workflows Button */}
             <button
               className={`sidebar-icon-button ${activePopover === 'workflows' ? 'active' : ''}`}
-              onClick={() => setActivePopover(activePopover === 'workflows' ? null : 'workflows')}
+              onClick={() => {
+                if (activePopover !== 'workflows') void loadWorkflows();
+                setActivePopover(activePopover === 'workflows' ? null : 'workflows');
+              }}
               ref={workflowsButtonRef}
               title="Workflows"
               aria-label="Open saved workflows"
@@ -825,6 +832,13 @@ const Sidebar: React.FC<SidebarProps> = ({
             <div className="sidebar-popover-content" style={{ width: '1100px', maxWidth: '90vw' }}>
               <Suspense fallback={<div className="loading-placeholder">Loading gallery...</div>}>
                 <OutputGallery
+                  onCreateVariation={
+                    onCreateVariation &&
+                    ((output) => {
+                      onCreateVariation(output);
+                      setActivePopover(null);
+                    })
+                  }
                   outputs={workflowOutputs as unknown as Output[]}
                   onClose={() => setActivePopover(null)}
                   database={database as Database | null}

@@ -9,7 +9,7 @@ import React, {
 } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { FaPaperPlane, FaTrashAlt, FaTimes } from 'react-icons/fa';
-import appIcon from '../../appICON.png';
+import appIcon from '../../src-tauri/icons/128x128@2x.png';
 import { streamOpenRouter, StreamToolCall } from '../utils/openrouterClient';
 import { getOpenRouterTools } from '../utils/assistantTools';
 import { on } from '../utils/eventBus';

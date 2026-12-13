@@ -42,7 +42,8 @@ export async function publishLocalFile(
   path: string,
   mediaType: 'image' | 'video' | 'audio',
   needs: ConsumerNeeds,
-  cache: UploadCache = {}
+  cache: UploadCache = {},
+  previewUpload?: (path: string) => string
 ): Promise<PublishedFile> {
   if (!path) return { value: '' };
   if (isHttpOrDataUrl(path) || !shouldUploadFile(path)) {
@@ -66,6 +67,8 @@ export async function publishLocalFile(
       ));
     if (stillValid && cached) {
       published.value = cached.url;
+    } else if (previewUpload) {
+      published.value = previewUpload(path);
     } else {
       try {
         const upload = await uploadFileToReplicate(path, mediaType);
@@ -94,12 +97,13 @@ export async function publishLocalFiles(
   paths: string[],
   mediaType: 'image' | 'video' | 'audio',
   needs: ConsumerNeeds,
-  cache: UploadCache = {}
+  cache: UploadCache = {},
+  previewUpload?: (path: string) => string
 ): Promise<{ files: PublishedFile[]; uploads: UploadCache | null }> {
   const files: PublishedFile[] = [];
   let uploads: UploadCache | null = null;
   for (const path of paths) {
-    const file = await publishLocalFile(path, mediaType, needs, cache);
+    const file = await publishLocalFile(path, mediaType, needs, cache, previewUpload);
     if (file.upload) {
       // Only uploads of files that are still in use are kept.
       uploads = { ...(uploads || {}), [path]: file.upload };

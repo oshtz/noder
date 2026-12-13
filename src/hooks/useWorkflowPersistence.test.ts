@@ -238,12 +238,13 @@ describe('useWorkflowPersistence', () => {
     });
 
     it('should set edge type to custom and animated to false', () => {
-      const edges = createTestEdges(1);
+      const edges = [{ ...createTestEdges(1)[0], selected: true }];
       const { result } = renderHookWithDefaults([], edges);
 
       const data = result.current.prepareWorkflowData('test-id', 'Test Name');
       expect(data.edges[0].type).toBe('custom');
       expect(data.edges[0].animated).toBe(false);
+      expect(data.edges[0].selected).toBeUndefined();
     });
 
     it('should set isProcessing to false in edge data', () => {
@@ -841,6 +842,17 @@ describe('useWorkflowPersistence', () => {
       expect(localStorage.setItem).not.toHaveBeenCalledWith('noder-edges', expect.anything());
     });
 
+    it('flushes the recovery key before progress can postpone a draft write', () => {
+      const { rerender } = renderHookWithDefaults(createTestNodes(1), []);
+      const nodes = createTestNodes(1);
+      const pendingBatch = { id: 'batch', keys: ['a', 'b'] };
+      nodes[0].data.pendingBatch = pendingBatch;
+      rerender({ nodes, edges: [] });
+      expect(readDraft().nodes[0].data.pendingBatch).toEqual(pendingBatch);
+      rerender({ nodes: createTestNodes(1), edges: [] });
+      expect(readDraft().nodes[0].data.pendingBatch).toBeUndefined();
+    });
+
     it('saves a draft that has nodes but no edges', () => {
       renderHookWithDefaults(createTestNodes(2), []);
 
@@ -1354,6 +1366,105 @@ describe('useWorkflowPersistence', () => {
 
       expect(confirmAction).not.toHaveBeenCalled();
       expect(notifyError).toHaveBeenCalled();
+    });
+  });
+
+  describe('workflow versions', () => {
+    const active = { id: 'Flow', name: 'Flow' };
+    const snapshot = {
+      ...active,
+      data: { nodes: createTestNodes(2), edges: createTestEdges(), metadata: { name: 'Old' } },
+    };
+
+    it('uses the saved file identity for history even when the graph carries its old id', async () => {
+      const { result } = renderHookWithDefaults();
+      await act(async () =>
+        result.current.loadWorkflow({ ...active, data: { ...snapshot.data, id: 'Previous' } })
+      );
+      expect(result.current.activeWorkflow?.id).toBe('Flow');
+    });
+
+    it('keeps the current canvas open when history cannot be saved before switching', async () => {
+      const { invoke } = await import('../types/tauri');
+      vi.mocked(invoke).mockRejectedValueOnce(new Error('archive unavailable'));
+      const { result } = renderHookWithDefaults(createTestNodes());
+      act(() => result.current.setActiveWorkflow(active));
+      await act(async () => result.current.loadWorkflow({ id: 'Other', name: 'Other' }));
+      expect(mockSetNodes).not.toHaveBeenCalled();
+      expect(result.current.activeWorkflow?.id).toBe('Flow');
+      expect(notifyError).toHaveBeenCalled();
+    });
+
+    it('reads the selected version before saving edits and restores under the current name', async () => {
+      const { invoke } = await import('../types/tauri');
+      vi.mocked(invoke).mockResolvedValueOnce(snapshot);
+      const current = createTestNodes(3);
+      const { result } = renderHookWithDefaults(current);
+      act(() => result.current.setActiveWorkflow(active));
+      await act(async () => result.current.restoreWorkflowVersion('oldest'));
+      expect(invoke).toHaveBeenNthCalledWith(1, 'load_workflow_version', {
+        id: 'Flow',
+        versionId: 'oldest',
+      });
+      expect(invoke).toHaveBeenNthCalledWith(
+        2,
+        'save_workflow',
+        expect.objectContaining({
+          name: 'Flow',
+          data: expect.objectContaining({
+            nodes: expect.arrayContaining([expect.objectContaining({ id: 'node-3' })]),
+          }),
+        })
+      );
+      expect(invoke).toHaveBeenNthCalledWith(
+        3,
+        'save_workflow',
+        expect.objectContaining({
+          name: 'Flow',
+          overwrite: true,
+          data: expect.objectContaining({ id: 'Flow', name: 'Flow', nodes: snapshot.data.nodes }),
+        })
+      );
+      expect(mockSetNodes).toHaveBeenCalledWith(snapshot.data.nodes);
+      expect(mockSetEdges).toHaveBeenCalledWith(snapshot.data.edges);
+      expect(result.current.activeWorkflow?.data?.metadata.name).toBe('Flow');
+    });
+
+    it.each(['load', 'backup', 'restore', 'malformed'])(
+      'preserves the canvas on %s failure',
+      async (stage) => {
+        const { invoke } = await import('../types/tauri');
+        const ipc = vi.mocked(invoke);
+        if (stage === 'load') ipc.mockRejectedValueOnce(new Error('missing'));
+        else if (stage === 'malformed') {
+          ipc.mockResolvedValueOnce({ ...active, data: { nodes: [], edges: [null] } });
+        } else {
+          ipc.mockResolvedValueOnce(snapshot);
+          if (stage === 'restore') ipc.mockResolvedValueOnce(undefined);
+          ipc.mockRejectedValueOnce(new Error('disk full'));
+        }
+        const { result } = renderHookWithDefaults(createTestNodes());
+        act(() => result.current.setActiveWorkflow(active));
+        await act(async () => {
+          await expect(result.current.restoreWorkflowVersion('v')).rejects.toThrow();
+        });
+        expect(mockSetNodes).not.toHaveBeenCalled();
+        expect(mockSetEdges).not.toHaveBeenCalled();
+        expect(invoke).toHaveBeenCalledTimes(stage === 'restore' ? 3 : stage === 'backup' ? 2 : 1);
+      }
+    );
+
+    it('does not recreate deleted files or their history on workflow switch', async () => {
+      const { invoke } = await import('../types/tauri');
+      const { result } = renderHookWithDefaults(createTestNodes());
+      act(() => result.current.setActiveWorkflow(active));
+      const handler = vi.mocked(on).mock.calls.find(([name]) => name === 'workflowDeleted')?.[1];
+      await act(async () => {
+        handler?.(new CustomEvent('workflowDeleted', { detail: 'Flow' }));
+        await result.current.loadWorkflow({ id: 'Other', name: 'Other' });
+      });
+      expect(result.current.activeWorkflow?.id).toBe('Other');
+      expect(invoke).not.toHaveBeenCalled();
     });
   });
 

@@ -16,6 +16,7 @@ import { fetchFalSchema } from '../utils/falSchema';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { logger } from '../utils/logger';
 import { replaceChipPlaceholders } from '../utils/chips';
+import { prepareComfyRequest } from './comfyGraph';
 import { getProviderAvailability } from './providers/availability';
 import { PROVIDER_LABELS, resolveProvider, toProviderModel } from './providers/resolve';
 import {
@@ -97,6 +98,7 @@ interface InputMapping {
 export const GENERATION_NODE_TYPES = new Set<string>([
   'text',
   'image',
+  'comfyui',
   'upscaler',
   'video',
   'audio',
@@ -105,6 +107,7 @@ export const GENERATION_NODE_TYPES = new Set<string>([
 const NODE_LABELS: Record<GenerationKind, string> = {
   text: 'Text',
   image: 'Image Generation',
+  comfyui: 'ComfyUI',
   upscaler: 'Upscaler',
   video: 'Video',
   audio: 'Audio Generation',
@@ -113,6 +116,7 @@ const NODE_LABELS: Record<GenerationKind, string> = {
 const OUTPUT_TYPES: Record<GenerationKind, OutputDataType> = {
   text: 'text',
   image: 'image',
+  comfyui: 'image',
   upscaler: 'image',
   video: 'video',
   audio: 'audio',
@@ -121,6 +125,7 @@ const OUTPUT_TYPES: Record<GenerationKind, OutputDataType> = {
 const FALLBACK_MODELS: Record<GenerationKind, string> = {
   text: 'openai/gpt-4o-mini',
   image: 'black-forest-labs/flux-2-klein-4b',
+  comfyui: 'ComfyUI workflow',
   upscaler: 'recraft-ai/recraft-crisp-upscale',
   video: 'lightricks/ltx-2-fast',
   audio: 'google/lyria-2',
@@ -292,6 +297,7 @@ function getDefaultModel(kind: GenerationKind): string {
   const fromSettings: Record<GenerationKind, string | undefined> = {
     text: settings.defaultTextModel,
     image: settings.defaultImageModel,
+    comfyui: undefined,
     upscaler: settings.defaultUpscalerModel,
     video: settings.defaultVideoModel,
     audio: settings.defaultAudioModel,
@@ -433,7 +439,8 @@ export function resolveNodeProvider(node: GenerationNode): {
 
 export async function prepareNodeRequest(
   node: GenerationNode,
-  inputs: NodeInputs
+  inputs: NodeInputs,
+  onMissingSchema?: (model: string) => void
 ): Promise<PreparedRequest> {
   const kind = node.type as GenerationKind;
   const data = node.data || {};
@@ -500,6 +507,20 @@ export async function prepareNodeRequest(
     chipValues
   );
   const hasImageInput = connected.image.length > 0 || hasRoleInputs(roles);
+
+  if (kind === 'comfyui') {
+    if (hasImageInput || connected.video.length || connected.audio.length || elements.length) {
+      throw new Error(
+        'ComfyUI accepts text inputs only. Keep media references in the server workflow.'
+      );
+    }
+    return prepareComfyRequest(
+      data,
+      model,
+      prompt,
+      useSettingsStore.getState().comfyuiBaseUrl || ''
+    );
+  }
 
   // ---- What each node type needs before it can run --------------------------
   if (kind === 'text') {
@@ -618,6 +639,7 @@ export async function prepareNodeRequest(
       falInput = withRoleErrors(label, model, () => buildFromSchema(falSchema));
       applyFalSpecifics(falInput, falSchema, data);
     } else {
+      onMissingSchema?.(model);
       // No schema available: send fal.ai's common field names.
       if (audioImagesNeedSchema) throw new Error(AUDIO_INPUT_ERROR);
       falInput = buildFalInput(kind, data, connected, prompt, negativePrompt, roles);
@@ -632,6 +654,7 @@ export async function prepareNodeRequest(
     if (connected.image.length > 0) {
       const schema = await tryFetchSchema(model);
       if (schema) validateConnectedInputs(schema, connected, label, model);
+      else onMissingSchema?.(model);
     }
     input = {};
     if (prompt.trim()) input.prompt = prompt;
@@ -648,6 +671,7 @@ export async function prepareNodeRequest(
     if (schema) {
       input = withRoleErrors(label, model, () => buildFromSchema(schema));
     } else {
+      onMissingSchema?.(model);
       // No schema available: send the common field names.
       input = {};
       if (prompt.trim()) input.prompt = prompt;

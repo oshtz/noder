@@ -13,16 +13,18 @@ export const RUN_NODE_EVENT = 'runNode';
 
 export interface RunNodeDetail {
   nodeId: string;
+  itemIndices?: number[];
 }
 
-export function requestNodeRun(nodeId: string): void {
-  emit<RunNodeDetail>(RUN_NODE_EVENT, { nodeId });
+export function requestNodeRun(nodeId: string, itemIndices?: number[]): void {
+  emit<RunNodeDetail>(RUN_NODE_EVENT, itemIndices ? { nodeId, itemIndices } : { nodeId });
 }
 
 export interface UseNodeRunResult {
   isProcessing: boolean;
   error: string | null;
   handleGenerate: () => void;
+  regenerateItems?: (itemIndices: number[]) => void;
 }
 
 export function useNodeRun(
@@ -35,5 +37,7 @@ export function useNodeRun(
     isProcessing: data.isProcessing === true,
     error: typeof data.error === 'string' && data.error ? data.error : null,
     handleGenerate,
+    regenerateItems:
+      data.isProcessing === true ? undefined : (indices) => requestNodeRun(nodeId, indices),
   };
 }

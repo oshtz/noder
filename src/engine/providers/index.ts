@@ -5,9 +5,10 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getApiKey } from '../../api/settings';
 import { useSettingsStore } from '../../stores/useSettingsStore';
-import { RunCancelledError, throwIfAborted } from '../errors';
+import { raceWithAbort, throwIfAborted } from '../errors';
 import { extractFalOutputValues, extractOutputValues } from '../outputs';
 import type { PreparedRequest, ProviderId, ProviderResult, RunHooks } from '../types';
+import { runComfyRequest } from './comfyui';
 import { runFalRequest } from './fal';
 import { openRouterChat } from './openrouter';
 import { DEFAULT_TIMEOUT_MS, runReplicatePrediction } from './replicate';
@@ -28,34 +29,13 @@ interface LlmChatResponse {
   finishReason?: string | null;
 }
 
-/** Reject as soon as the signal aborts, even if the underlying call cannot be cancelled. */
-function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => reject(new RunCancelledError());
-    if (signal.aborted) {
-      onAbort();
-      return;
-    }
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(error);
-      }
-    );
-  });
-}
-
 export async function runPreparedRequest(
   prepared: PreparedRequest,
   hooks: RunHooks = {}
 ): Promise<ProviderResult> {
   throwIfAborted(hooks.signal);
+
+  if (prepared.mode === 'comfyui') return runComfyRequest(prepared, hooks);
 
   if (prepared.mode === 'prediction') {
     if (prepared.provider === 'fal') {

@@ -49,7 +49,9 @@ describe('OutputStrip', () => {
 
   describe('variants', () => {
     it('offers every result as the one to use, with the chosen one pressed', () => {
-      render(<OutputStrip results={results({ activeIndex: 1 })} kind="image" />);
+      render(
+        <OutputStrip results={results({ activeIndex: 1 })} kind="image" onRegenerate={vi.fn()} />
+      );
 
       const group = screen.getByRole('group', { name: 'Pick the result to use' });
       expect(group.querySelector('.output-strip-label')).toHaveTextContent(/^Use$/);
@@ -94,6 +96,62 @@ describe('OutputStrip', () => {
   });
 
   describe('a list', () => {
+    it('regenerates only the previewed item unless a selection was made', () => {
+      const regenerate = vi.fn();
+      const strip = results({ isList: true, activeIndex: 1 });
+      render(<OutputStrip results={strip} kind="video" onRegenerate={regenerate} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Regenerate #2' }));
+      expect(regenerate).toHaveBeenCalledWith([1]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+      expect(screen.getByRole('button', { name: 'Regenerate (0)' })).toBeDisabled();
+      const third = screen.getByRole('button', { name: 'Select item 3' });
+      fireEvent.click(third);
+      expect(third).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: 'Select item 1' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Regenerate (2)' }));
+
+      expect(regenerate).toHaveBeenLastCalledWith([0, 2]);
+      expect(regenerate).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('button', { name: 'Select' })).toBeInTheDocument();
+    });
+
+    it('lets users deselect or cancel without running anything', () => {
+      const regenerate = vi.fn();
+      render(
+        <OutputStrip results={results({ isList: true })} kind="text" onRegenerate={regenerate} />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+      const first = screen.getByRole('button', { name: 'Select item 1' });
+      fireEvent.click(first);
+      fireEvent.click(first);
+      expect(first).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(regenerate).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Show item 1' })).toBeInTheDocument();
+    });
+
+    it('drops selections when a run replaces the list', () => {
+      const regenerate = vi.fn();
+      const { rerender } = render(
+        <OutputStrip results={results({ isList: true })} kind="text" onRegenerate={regenerate} />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Select item 3' }));
+      rerender(
+        <OutputStrip
+          results={results({ isList: true, items: ['new', 'list'] })}
+          kind="text"
+          onRegenerate={regenerate}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Regenerate #1' }));
+      expect(regenerate).toHaveBeenCalledWith([0]);
+    });
+
     it('shows which item is in view and lets the others be shown', () => {
       const strip = results({ isList: true, activeIndex: 1 });
       render(<OutputStrip results={strip} kind="image" />);

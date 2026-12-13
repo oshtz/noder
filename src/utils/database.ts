@@ -19,6 +19,9 @@ export type OutputInput = {
   nodeId?: string | null;
   workflowId?: string | null;
   timestamp?: number;
+  recipe?: string;
+  batchId?: string;
+  itemKey?: string;
 };
 
 export type OutputRow = {
@@ -26,6 +29,10 @@ export type OutputRow = {
   type: string;
   value: string;
   original_url: string | null;
+  recipe?: string | null;
+  pinned?: number;
+  batch_id?: string | null;
+  item_key?: string | null;
   prompt: string | null;
   model: string | null;
   node_id: string | null;
@@ -64,6 +71,7 @@ export type WorkflowHistoryEntry = Omit<WorkflowHistoryRow, 'nodes' | 'edges'> &
 };
 
 export type GetOutputsOptions = {
+  pinnedOnly?: boolean;
   type?: string | null;
   limit?: number;
   offset?: number;
@@ -74,7 +82,7 @@ export type GetWorkflowHistoryOptions = {
   offset?: number;
 };
 
-let db: SqlDatabase | null = null;
+let connection: Promise<SqlDatabase> | undefined;
 let webOutputId = 1;
 const webOutputs: OutputRow[] = [];
 
@@ -86,18 +94,18 @@ export async function initDatabase(): Promise<SqlDatabase> {
     throw new Error('SQLite database is unavailable outside the Tauri desktop runtime');
   }
 
-  if (db) {
-    logger.debug('[Database] Already initialized, returning existing connection');
-    return db;
-  }
+  // A run and the gallery can start together. Neither should see a half-migrated table.
+  connection ??= openDatabase().catch((error) => {
+    connection = undefined;
+    throw error;
+  });
+  return connection;
+}
 
+async function openDatabase(): Promise<SqlDatabase> {
   try {
-    logger.debug('[Database] Initializing database...');
-    // Load or create the database
     const { default: Database } = await import('@tauri-apps/plugin-sql');
-    const loaded = await Database.load('sqlite:noder.db');
-    db = loaded as SqlDatabase;
-    const database = db;
+    const database = (await Database.load('sqlite:noder.db')) as SqlDatabase;
     if (!database) {
       throw new Error('Database failed to load');
     }
@@ -120,13 +128,19 @@ export async function initDatabase(): Promise<SqlDatabase> {
       )
     `);
 
-    // Add original_url column if it doesn't exist (migration for existing databases)
-    try {
-      await database.execute(`ALTER TABLE outputs ADD COLUMN original_url TEXT`);
-      logger.debug('[Database] Added original_url column');
-    } catch (e) {
-      // Column likely already exists, ignore
+    const columns = await database.select<{ name: string }>('PRAGMA table_info(outputs)');
+    for (const [name, type] of Object.entries({
+      original_url: 'TEXT',
+      recipe: 'TEXT',
+      pinned: 'INTEGER NOT NULL DEFAULT 0',
+      batch_id: 'TEXT',
+      item_key: 'TEXT',
+    })) {
+      if (!columns.some((column) => column.name === name)) {
+        await database.execute(`ALTER TABLE outputs ADD COLUMN ${name} ${type}`);
+      }
     }
+    await database.execute('CREATE INDEX IF NOT EXISTS idx_outputs_batch ON outputs(batch_id)');
 
     // Create workflow_history table for saved workflows
     await database.execute(`
@@ -188,6 +202,10 @@ export async function saveOutput(output: OutputInput): Promise<number | null | u
       type: output.type,
       value: output.value,
       original_url: output.originalUrl || null,
+      pinned: 0,
+      recipe: output.recipe ?? null,
+      batch_id: output.batchId ?? null,
+      item_key: output.itemKey ?? null,
       prompt: output.prompt || null,
       model: output.model || null,
       node_id: output.nodeId || null,
@@ -214,8 +232,8 @@ export async function saveOutput(output: OutputInput): Promise<number | null | u
     });
 
     const result = await database.execute(
-      `INSERT INTO outputs (type, value, original_url, prompt, model, node_id, workflow_id, timestamp)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO outputs (type, value, original_url, prompt, model, node_id, workflow_id, timestamp, recipe, batch_id, item_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         output.type,
         output.value,
@@ -225,6 +243,9 @@ export async function saveOutput(output: OutputInput): Promise<number | null | u
         output.nodeId || null,
         output.workflowId || null,
         output.timestamp || Date.now(),
+        output.recipe ?? null,
+        output.batchId ?? null,
+        output.itemKey ?? null,
       ]
     );
 
@@ -240,12 +261,15 @@ export async function saveOutput(output: OutputInput): Promise<number | null | u
  * Get all outputs with optional filtering and pagination
  */
 export async function getOutputs({
+  pinnedOnly = false,
   type = null,
   limit = 100,
   offset = 0,
 }: GetOutputsOptions = {}): Promise<OutputRow[]> {
   if (!isTauriRuntime()) {
-    const filtered = type ? webOutputs.filter((output) => output.type === type) : webOutputs;
+    const filtered = webOutputs.filter(
+      (output) => (!type || output.type === type) && (!pinnedOnly || output.pinned)
+    );
     return filtered.slice(offset, offset + limit);
   }
 
@@ -261,7 +285,8 @@ export async function getOutputs({
       params.push(type);
     }
 
-    query += ' ORDER BY timestamp DESC';
+    if (pinnedOnly) query += type ? ' AND pinned = 1' : ' WHERE pinned = 1';
+    query += ' ORDER BY timestamp DESC, id DESC';
 
     if (limit) {
       query += ' LIMIT ?';
@@ -324,12 +349,36 @@ export async function findLocalCopies(urls: string[]): Promise<Record<string, st
 
   const copies: Record<string, string> = {};
   rows.forEach((row) => {
-    // A copy is only useful when it is not the URL itself.
-    if (row.original_url && row.value && row.value !== row.original_url) {
+    // Native results start on disk. An unchanged remote URL means the download failed.
+    if (
+      row.original_url &&
+      row.value &&
+      (row.value !== row.original_url || /^(?:[a-z]:)?[\\/]/i.test(row.value))
+    ) {
       copies[row.original_url] = row.value;
     }
   });
   return copies;
+}
+
+export async function setOutputPinned(id: number, pinned: boolean): Promise<void> {
+  if (!isTauriRuntime()) {
+    const row = webOutputs.find((item) => item.id === id);
+    if (row) row.pinned = Number(pinned);
+    return;
+  }
+  const database = await initDatabase();
+  await database.execute('UPDATE outputs SET pinned = ? WHERE id = ?', [Number(pinned), id]);
+}
+
+export async function getBatchOutputs(batchId: string, nodeId: string): Promise<OutputRow[]> {
+  if (!isTauriRuntime()) {
+    return webOutputs.filter((row) => row.batch_id === batchId && row.node_id === nodeId).reverse();
+  }
+  return (await initDatabase()).select<OutputRow>(
+    'SELECT * FROM outputs WHERE batch_id = ? AND node_id = ? ORDER BY id',
+    [batchId, nodeId]
+  );
 }
 
 /**
@@ -493,6 +542,8 @@ export default {
   getOutputs,
   getOutputById,
   findLocalCopies,
+  setOutputPinned,
+  getBatchOutputs,
   deleteOutput,
   clearAllOutputs,
   getOutputStats,
