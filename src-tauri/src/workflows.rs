@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
@@ -18,6 +20,47 @@ pub struct Workflow {
     pub data: serde_json::Value,
 }
 
+const VERSION_LIMIT: usize = 30;
+static VERSION_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowVersion {
+    version_id: String,
+    saved_at: i64,
+    node_count: usize,
+    edge_count: usize,
+}
+
+// The on-disk envelope owns the index. Publishing a new workflow and its
+// history is one atomic write, and a rename carries the index with it.
+#[derive(Serialize, Deserialize)]
+struct StoredWorkflow {
+    #[serde(flatten)]
+    workflow: Workflow,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    versions: Vec<WorkflowVersion>,
+}
+
+impl Workflow {
+    // Older releases renamed only the outer envelope. Never let the stale
+    // document identity send subsequent saves back to the old workflow.
+    fn align_identity(&mut self) {
+        for (key, value) in [("id", &self.id), ("name", &self.name)] {
+            if let Some(field) = self.data.get_mut(key) {
+                *field = value.clone().into();
+            }
+            if let Some(field) = self
+                .data
+                .get_mut("metadata")
+                .and_then(|meta| meta.get_mut(key))
+            {
+                *field = value.clone().into();
+            }
+        }
+    }
+}
+
 fn workflow_path(dir: &Path, safe_id: &str) -> PathBuf {
     dir.join(format!("{}.json", safe_id))
 }
@@ -29,14 +72,82 @@ fn workflow_exists_error(name: &str) -> String {
     )
 }
 
-fn read_workflow_file(path: &Path) -> Result<Workflow, String> {
+fn read_workflow_file(path: &Path) -> Result<StoredWorkflow, String> {
     let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    serde_json::from_str(&content).map_err(|e| e.to_string())
+    let mut stored: StoredWorkflow = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+    stored.workflow.align_identity();
+    Ok(stored)
 }
 
-fn write_workflow_file(path: &Path, workflow: &Workflow) -> Result<(), String> {
+fn write_workflow_file(path: &Path, workflow: &impl Serialize) -> Result<(), String> {
     let json = serde_json::to_string_pretty(workflow).map_err(|e| e.to_string())?;
     write_atomic(path, json.as_bytes()).map_err(|e| format!("Failed to write workflow: {}", e))
+}
+
+fn version_path(dir: &Path, version_id: &str) -> Result<PathBuf, String> {
+    if version_id.is_empty() || !version_id.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        return Err("Invalid workflow version".to_string());
+    }
+    Ok(dir.join(".versions").join(format!("{version_id}.json")))
+}
+
+// Avoid cloning entire documents (which can include inline media) just to
+// ignore timestamps, pan and zoom.
+fn same_content(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    fn content(data: &serde_json::Value) -> impl Iterator<Item = (&String, &serde_json::Value)> {
+        data.as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| !matches!(k.as_str(), "viewport" | "metadata"))
+    }
+    fn metadata(data: &serde_json::Value) -> serde_json::Value {
+        let mut meta = data["metadata"].clone();
+        if let Some(fields) = meta.as_object_mut() {
+            fields.remove("updatedAt");
+            fields.remove("createdAt");
+        }
+        meta
+    }
+    if !a.is_object() || !b.is_object() {
+        return a == b;
+    }
+    content(a).eq(content(b)) && metadata(a) == metadata(b)
+}
+
+fn archive(dir: &Path, file_path: &Path, workflow: &Workflow) -> Result<WorkflowVersion, String> {
+    let saved_at = workflow.data["metadata"]["updatedAt"]
+        .as_str()
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|time| time.timestamp_millis())
+        .or_else(|| {
+            fs::metadata(file_path)
+                .and_then(|m| m.modified())
+                .ok()
+                .map(|time| DateTime::<Utc>::from(time).timestamp_millis())
+        })
+        .unwrap_or_else(|| Utc::now().timestamp_millis());
+    let version_id = format!(
+        "{}-{}-{}",
+        Utc::now().timestamp_micros(),
+        std::process::id(),
+        VERSION_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    // Store only the old document, never its index of earlier snapshots.
+    write_workflow_file(&version_path(dir, &version_id)?, workflow)?;
+    Ok(WorkflowVersion {
+        version_id,
+        saved_at,
+        node_count: workflow.data["nodes"].as_array().map_or(0, Vec::len),
+        edge_count: workflow.data["edges"].as_array().map_or(0, Vec::len),
+    })
+}
+
+fn remove_version(dir: &Path, version: &WorkflowVersion) {
+    if let Ok(path) = version_path(dir, &version.version_id) {
+        if let Err(error) = fs::remove_file(path) {
+            eprintln!("Could not remove old workflow version: {error}");
+        }
+    }
 }
 
 /// True when both paths exist and name the same file on disk. This is how two
@@ -78,16 +189,40 @@ pub fn save_workflow_in(
     let safe_id = sanitize_workflow_id(trimmed_name);
     let file_path = workflow_path(dir, &safe_id);
 
-    if overwrite == Some(false) && file_path.exists() {
+    let exists = file_path.try_exists().map_err(|e| e.to_string())?;
+    if overwrite == Some(false) && exists {
         return Err(workflow_exists_error(trimmed_name));
     }
 
-    let workflow = Workflow {
+    let mut workflow = Workflow {
         name: trimmed_name.to_string(),
         id: safe_id,
         data,
     };
-    write_workflow_file(&file_path, &workflow)
+    workflow.align_identity();
+    let mut versions = Vec::new();
+    let mut archived = false;
+    if exists {
+        let previous = read_workflow_file(&file_path)?;
+        versions = previous.versions;
+        if !same_content(&previous.workflow.data, &workflow.data) {
+            versions.insert(0, archive(dir, &file_path, &previous.workflow)?);
+            archived = true;
+        }
+    }
+    // Never prune the old history until the new document has committed.
+    let expired = versions.split_off(versions.len().min(VERSION_LIMIT));
+    let stored = StoredWorkflow { workflow, versions };
+    if let Err(error) = write_workflow_file(&file_path, &stored) {
+        if archived {
+            remove_version(dir, &stored.versions[0]);
+        }
+        return Err(error);
+    }
+    for version in expired {
+        remove_version(dir, &version);
+    }
+    Ok(())
 }
 
 /// Lists every readable workflow, sorted by name. A file that cannot be read
@@ -115,7 +250,7 @@ pub fn list_workflows_in(dir: &Path) -> Result<Vec<Workflow>, String> {
         }
 
         match read_workflow_file(&path) {
-            Ok(workflow) => workflows.push(workflow),
+            Ok(stored) => workflows.push(stored.workflow),
             Err(e) => eprintln!("Skipping unreadable workflow {}: {}", path.display(), e),
         }
     }
@@ -129,9 +264,25 @@ pub fn list_workflows_in(dir: &Path) -> Result<Vec<Workflow>, String> {
     Ok(workflows)
 }
 
-pub fn load_workflow_in(dir: &Path, id: &str) -> Result<Workflow, String> {
+fn read_saved(dir: &Path, id: &str) -> Result<StoredWorkflow, String> {
     let safe_id = sanitize_workflow_id(id.trim());
     read_workflow_file(&workflow_path(dir, &safe_id))
+}
+
+pub fn load_workflow_in(dir: &Path, id: &str) -> Result<Workflow, String> {
+    Ok(read_saved(dir, id)?.workflow)
+}
+
+fn load_workflow_version_in(dir: &Path, id: &str, version_id: &str) -> Result<Workflow, String> {
+    let stored = read_saved(dir, id)?;
+    if !stored.versions.iter().any(|v| v.version_id == version_id) {
+        return Err("This version is no longer available.".to_string());
+    }
+    let mut snapshot = read_workflow_file(&version_path(dir, version_id)?)?.workflow;
+    snapshot.id = stored.workflow.id;
+    snapshot.name = stored.workflow.name;
+    snapshot.align_identity();
+    Ok(snapshot)
 }
 
 pub fn rename_workflow_in(dir: &Path, id: &str, new_name: &str) -> Result<(), String> {
@@ -145,9 +296,10 @@ pub fn rename_workflow_in(dir: &Path, id: &str, new_name: &str) -> Result<(), St
     let old_path = workflow_path(dir, &safe_old_id);
     let new_path = workflow_path(dir, &safe_new_id);
 
-    let mut workflow = read_workflow_file(&old_path)?;
-    workflow.name = trimmed_name.to_string();
-    workflow.id = safe_new_id.clone();
+    let mut stored = read_workflow_file(&old_path)?;
+    stored.workflow.name = trimmed_name.to_string();
+    stored.workflow.id = safe_new_id.clone();
+    stored.workflow.align_identity();
 
     let same_id = safe_old_id == safe_new_id;
     // Ids differing only by case map to one file on case-insensitive
@@ -160,15 +312,19 @@ pub fn rename_workflow_in(dir: &Path, id: &str, new_name: &str) -> Result<(), St
 
     if same_file {
         // Update in place; never delete, the old path *is* the workflow.
-        write_workflow_file(&old_path, &workflow)?;
+        write_workflow_file(&old_path, &stored)?;
         if !same_id {
             fs::rename(&old_path, &new_path).map_err(|e| e.to_string())?;
         }
         return Ok(());
     }
 
-    write_workflow_file(&new_path, &workflow)?;
+    write_workflow_file(&new_path, &stored)?;
     fs::remove_file(&old_path).map_err(|e| {
+        // Keep only one live owner of the immutable snapshot files.
+        if fs::remove_file(&new_path).is_ok() {
+            return format!("Failed to rename workflow: {e}");
+        }
         format!(
             "Workflow was saved as \"{}\" but the old file could not be removed: {}",
             trimmed_name, e
@@ -178,7 +334,15 @@ pub fn rename_workflow_in(dir: &Path, id: &str, new_name: &str) -> Result<(), St
 
 pub fn delete_workflow_in(dir: &Path, id: &str) -> Result<(), String> {
     let safe_id = sanitize_workflow_id(id.trim());
-    fs::remove_file(workflow_path(dir, &safe_id)).map_err(|e| e.to_string())
+    let path = workflow_path(dir, &safe_id);
+    let stored = read_workflow_file(&path);
+    fs::remove_file(path).map_err(|e| e.to_string())?;
+    if let Ok(stored) = stored {
+        for version in stored.versions {
+            remove_version(dir, &version);
+        }
+    }
+    Ok(())
 }
 
 fn workflows_dir(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -207,6 +371,23 @@ pub fn list_workflows(app_handle: tauri::AppHandle) -> Result<Vec<Workflow>, Str
 #[tauri::command]
 pub fn load_workflow(app_handle: tauri::AppHandle, id: String) -> Result<Workflow, String> {
     load_workflow_in(&workflows_dir(&app_handle)?, &id)
+}
+
+#[tauri::command]
+pub fn list_workflow_versions(
+    app_handle: tauri::AppHandle,
+    id: String,
+) -> Result<Vec<WorkflowVersion>, String> {
+    Ok(read_saved(&workflows_dir(&app_handle)?, &id)?.versions)
+}
+
+#[tauri::command]
+pub fn load_workflow_version(
+    app_handle: tauri::AppHandle,
+    id: String,
+    version_id: String,
+) -> Result<Workflow, String> {
+    load_workflow_version_in(&workflows_dir(&app_handle)?, &id, &version_id)
 }
 
 #[tauri::command]
@@ -280,7 +461,7 @@ mod tests {
             load_workflow_in(dir.path(), "Flow").unwrap().data,
             json!({ "v": 3 })
         );
-        assert_eq!(file_names(dir.path()), vec!["Flow.json".to_string()]);
+        assert_eq!(file_names(dir.path()), vec![".versions", "Flow.json"]);
     }
 
     #[test]
@@ -446,5 +627,115 @@ mod tests {
         assert!(load_workflow_in(&workflows, "../secret").is_err());
         assert!(delete_workflow_in(&workflows, "../secret").is_err());
         assert!(dir.path().join("secret.json").exists());
+    }
+
+    #[test]
+    fn saves_prior_graph_only_for_meaningful_changes() {
+        let tmp = TestDir::new("wf-version");
+        let dir = tmp.path();
+        let mut data = json!({
+            "metadata": {"updatedAt":"2025-01-01T00:00:00Z"},
+            "nodes":[{"id":"a"}, {"id":"b"}], "edges":[{"source":"a","target":"b"}]
+        });
+        save_workflow_in(dir, "One", data.clone(), None).unwrap();
+        data["metadata"]["updatedAt"] = json!("2026-01-01T00:00:00Z");
+        data["viewport"] = json!({"zoom":2});
+        save_workflow_in(dir, "One", data.clone(), None).unwrap();
+        assert!(save_workflow_in(dir, "One", json!({}), Some(false)).is_err());
+        assert_eq!(file_names(dir), vec!["One.json"]);
+        save_workflow_in(dir, "One", json!({"nodes":[]}), Some(true)).unwrap();
+        let versions = read_saved(dir, "One").unwrap().versions;
+        assert_eq!(versions.len(), 1);
+        let id = &versions[0].version_id;
+        assert_eq!(
+            serde_json::to_value(&versions[0]).unwrap(),
+            json!({
+                "versionId":id, "savedAt":1767225600000i64, "nodeCount":2, "edgeCount":1
+            })
+        );
+        let snapshot = load_workflow_version_in(dir, "One", id).unwrap();
+        assert_eq!(snapshot.data, data);
+        assert_eq!(
+            load_workflow_in(dir, "One").unwrap().data,
+            json!({"nodes":[]})
+        );
+        assert_eq!(names(&list_workflows_in(dir).unwrap()), vec!["One"]);
+        assert!(load_workflow_version_in(dir, "One", "../One").is_err());
+        assert!(version_path(dir, "../One").is_err());
+    }
+
+    #[test]
+    fn rename_keeps_versions_and_delete_does_not_reuse_them() {
+        let tmp = TestDir::new("wf-version-rename");
+        let dir = tmp.path();
+        for name in ["A", "B"] {
+            let original = json!({"id":name, "name":name, "metadata":{"name":name}, "nodes":[]});
+            save_workflow_in(dir, name, original.clone(), None).unwrap();
+            let mut changed = original;
+            changed["nodes"] = json!([{"id":"a"}]);
+            save_workflow_in(dir, name, changed, None).unwrap();
+        }
+        let id = &read_saved(dir, "A").unwrap().versions[0].version_id;
+        assert!(load_workflow_version_in(dir, "B", id).is_err());
+        assert!(rename_workflow_in(dir, "A", "B").is_err());
+        rename_workflow_in(dir, "A", "N/w").unwrap();
+        let current = load_workflow_in(dir, "N_w").unwrap();
+        let old = load_workflow_version_in(dir, "N_w", id).unwrap();
+        for flow in [current, old] {
+            assert_eq!(flow.id, "N_w");
+            assert_eq!(flow.name, "N/w");
+            assert_eq!(flow.data["metadata"]["name"], flow.name);
+            assert_eq!(flow.data["name"], flow.name);
+            assert_eq!(flow.data["id"], flow.id);
+        }
+        delete_workflow_in(dir, "N_w").unwrap();
+        assert!(!version_path(dir, id).unwrap().exists());
+        assert_eq!(file_names(&dir.join(".versions")).len(), 1);
+        save_workflow_in(dir, "N/w", json!({}), None).unwrap();
+        assert!(read_saved(dir, "N_w").unwrap().versions.is_empty());
+    }
+
+    #[test]
+    fn legacy_rename_is_normalized_on_read() {
+        let tmp = TestDir::new("wf-version-legacy");
+        let dir = tmp.path();
+        let data = json!({"id":"Old","name":"Old","metadata":{"name":"Old"}});
+        fs::write(
+            dir.join("New.json"),
+            json!({"id":"New","name":"New","data":data}).to_string(),
+        )
+        .unwrap();
+        let loaded = load_workflow_in(dir, "New").unwrap();
+        assert_eq!(loaded.data["id"], "New");
+        assert_eq!(loaded.data["metadata"]["name"], "New");
+        assert_eq!(list_workflows_in(dir).unwrap(), vec![loaded]);
+    }
+
+    #[test]
+    fn versions_are_bounded_and_newest_first() {
+        let tmp = TestDir::new("wf-version-limit");
+        let dir = tmp.path();
+        for i in 0..=VERSION_LIMIT + 2 {
+            save_workflow_in(dir, "A", json!({"value":i}), None).unwrap();
+        }
+        let versions = read_saved(dir, "A").unwrap().versions;
+        assert_eq!(versions.len(), VERSION_LIMIT);
+        assert_eq!(file_names(&dir.join(".versions")).len(), VERSION_LIMIT);
+        for (i, version) in versions.iter().enumerate() {
+            let old = load_workflow_version_in(dir, "A", &version.version_id).unwrap();
+            assert_eq!(old.data["value"], VERSION_LIMIT + 1 - i);
+        }
+    }
+
+    #[test]
+    fn archive_failure_preserves_the_original() {
+        let tmp = TestDir::new("wf-version-failure");
+        let dir = tmp.path();
+        save_workflow_in(dir, "Safe", json!({"v":1}), None).unwrap();
+        fs::write(dir.join(".versions"), "blocked").unwrap();
+        assert!(save_workflow_in(dir, "Safe", json!({"v":2}), None).is_err());
+        let saved = read_saved(dir, "Safe").unwrap();
+        assert_eq!(saved.workflow.data["v"], 1);
+        assert!(saved.versions.is_empty());
     }
 }

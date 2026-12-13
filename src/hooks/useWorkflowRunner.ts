@@ -5,7 +5,14 @@
 
 import { useCallback, useRef } from 'react';
 import type { Node, Edge } from '@xyflow/react';
-import { executeWorkflow, type NodeSkipReason } from '../utils/workflowExecutor';
+import {
+  executeWorkflow,
+  type NodeCompleteMeta,
+  type NodeSkipReason,
+  type PreviewOptions,
+} from '../utils/workflowExecutor';
+import { makeVariation } from '../engine/variation';
+import type { PreparedRequest } from '../engine/types';
 import { notifyInfo } from '../utils/appFeedback';
 import * as db from '../utils/database';
 import { STORED_OUTPUT_NODE_TYPES } from '../constants/app';
@@ -36,8 +43,10 @@ interface NodeData {
 }
 
 export interface RunWorkflowOptions {
+  onStart?: () => void;
   /** Run only these nodes (and whatever they depend on). They always generate again. */
   targetNodeIds?: string[] | null;
+  itemIndices?: number[];
   /** Generate every node again, even ones whose inputs did not change. */
   forceAll?: boolean;
   trigger?: string;
@@ -78,6 +87,7 @@ interface LocalHistoryEntry {
 // ============================================================================
 
 export interface UseWorkflowRunnerOptions {
+  reviewRun?: (scope: PreviewOptions, title: string) => Promise<boolean>;
   nodes: Node[];
   edges: Edge[];
   setNodes: React.Dispatch<React.SetStateAction<Node[]>>;
@@ -111,6 +121,7 @@ export interface UseWorkflowRunnerReturn {
 // ============================================================================
 
 export function useWorkflowRunner({
+  reviewRun,
   nodes,
   edges,
   setNodes,
@@ -128,7 +139,6 @@ export function useWorkflowRunner({
   workflowMetadata,
   appendWorkflowHistory,
 }: UseWorkflowRunnerOptions): UseWorkflowRunnerReturn {
-  const currentWorkflowIdRef = useRef<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const isRunningRef = useRef(false);
 
@@ -224,14 +234,12 @@ export function useWorkflowRunner({
         continueOnError = false,
       } = options;
 
-      if (!resume) {
-        executionStateRef.current = {
-          nodeOutputs: {},
-          scopeNodeIds: [],
-          failedNodeIds: [],
-        };
-      }
-
+      // A retry must never turn a failed selection into a whole-node rerun.
+      const selection = resume
+        ? executionStateRef.current.selection
+        : options.itemIndices && targetNodeIds?.length === 1
+          ? { nodeId: targetNodeIds[0], indices: options.itemIndices }
+          : undefined;
       const hasResumeState = resume && executionStateRef.current?.nodeOutputs;
       const resumeScopeIds =
         hasResumeState &&
@@ -376,9 +384,56 @@ export function useWorkflowRunner({
         return;
       }
 
+      const batchFiles = new Map<string, string>();
+      const loadBatch: NonNullable<PreviewOptions['loadBatch']> = async (id, nodeId) => {
+        const rows = await db.getBatchOutputs(id, nodeId);
+        return rows.flatMap((row) => {
+          const value = row.original_url || row.value;
+          if (row.value !== value) batchFiles.set(value, row.value);
+          return row.item_key ? [{ key: row.item_key, value, time: row.timestamp }] : [];
+        });
+      };
+      const scope = {
+        nodes: scopedNodes as unknown as Parameters<typeof executeWorkflow>[0]['nodes'],
+        edges: scopedEdges as unknown as Parameters<typeof executeWorkflow>[0]['edges'],
+        initialNodeOutputs: initialNodeOutputs as Parameters<
+          typeof executeWorkflow
+        >[0]['initialNodeOutputs'],
+        skipNodeIds: effectiveSkipNodeIds,
+        forceNodeIds: Array.from(forceNodeIdSet),
+        reuseOutputs: !forceAll,
+        reuseUnkeyedOutputs: isTargetedRun || !!selection,
+        selection: selection && { ...selection, retry: resume },
+        findCopies: (urls) => db.findLocalCopies(urls),
+      } satisfies PreviewOptions;
+      if (reviewRun) {
+        isRunningRef.current = true;
+        try {
+          const title = resume
+            ? 'Resume preview'
+            : selection
+              ? 'Regenerate selected items'
+              : forceAll
+                ? 'Rerun all nodes'
+                : isTargetedRun
+                  ? 'Run node'
+                  : 'Run preview';
+          if (!(await reviewRun({ ...scope, loadBatch }, title))) return;
+        } finally {
+          isRunningRef.current = false;
+        }
+      }
+      options.onStart?.();
+      if (!resume) {
+        executionStateRef.current = {
+          nodeOutputs: {},
+          scopeNodeIds: [],
+          failedNodeIds: [],
+        };
+      }
+
       const startedAt = Date.now();
       const workflowId = `workflow-${Date.now()}`;
-      currentWorkflowIdRef.current = workflowId;
       const abortController = new AbortController();
       abortControllerRef.current = abortController;
       isRunningRef.current = true;
@@ -392,6 +447,51 @@ export function useWorkflowRunner({
       const runFailedNodeIds = new Set<string>();
       const outputPersistenceTasks: Promise<void>[] = [];
       const lastPartialAt: Record<string, number> = {};
+      let warned = false;
+      const saveResult = async (
+        node: Node,
+        value: string,
+        type: string,
+        request?: PreparedRequest,
+        batchId?: string,
+        itemKey?: string
+      ): Promise<string> => {
+        const data = node.data as NodeData;
+        const variation =
+          request && node.type
+            ? makeVariation({ id: node.id, type: node.type, data }, request)
+            : undefined;
+        const saved = await persistOutputToLocal(value, type, node.id).catch(() => value);
+        const output = {
+          type,
+          value: saved,
+          originalUrl: value,
+          nodeId: node.id,
+          nodeType: node.type,
+          model: data.model || request?.model || '',
+          prompt: variation?.prompt ?? (data.prompt || data.text || ''),
+          recipe: variation?.recipe,
+          batchId,
+          itemKey,
+          timestamp: Date.now(),
+          workflowId,
+        };
+        let id;
+        try {
+          id = await db.saveOutput(output);
+        } catch (error) {
+          logger.error('[Persist] Database save failed:', error);
+          if (!warned) {
+            warned = true;
+            notifyInfo(
+              'Some results could not be saved to the gallery. They may need to run again after a restart.',
+              'Save failed'
+            );
+          }
+        }
+        setWorkflowOutputs((prev) => [...prev, { ...output, id }]);
+        return saved;
+      };
 
       const clearNodeRunState = (nodeId: string): void => {
         setNodes((nds) =>
@@ -428,18 +528,24 @@ export function useWorkflowRunner({
         );
 
         workflowResult = (await executeWorkflow({
-          nodes: scopedNodes as unknown as Parameters<typeof executeWorkflow>[0]['nodes'],
-          edges: scopedEdges as unknown as Parameters<typeof executeWorkflow>[0]['edges'],
-          initialNodeOutputs: initialNodeOutputs as Parameters<
-            typeof executeWorkflow
-          >[0]['initialNodeOutputs'],
-          skipNodeIds: effectiveSkipNodeIds,
-          continueOnError: allowPartial,
+          ...scope,
           signal: abortController.signal,
-          forceNodeIds: Array.from(forceNodeIdSet),
-          reuseOutputs: !forceAll,
-          reuseUnkeyedOutputs: isTargetedRun,
-          rerunWhenUnchanged: !isTargetedRun && !resume,
+          continueOnError: allowPartial,
+          rerunWhenUnchanged: false,
+          batchStore: {
+            load: loadBatch,
+            save: async (node, request, value, batchId, itemKey) => {
+              const path = await saveResult(
+                node,
+                value,
+                request.outputType,
+                request,
+                batchId,
+                itemKey
+              );
+              if (path !== value) batchFiles.set(value, path);
+            },
+          },
           onNodeSkip: (node: Node, reason: NodeSkipReason): void => {
             logger.debug(`[Workflow] Node ${node.id} not executed: ${reason}`);
             if (reason === 'reused' || reason === 'stopped') {
@@ -507,11 +613,7 @@ export function useWorkflowRunner({
               }))
             );
           },
-          onNodeComplete: (
-            node: Node,
-            output: unknown,
-            meta: { requestKey?: string; itemKeys?: string[]; isList?: boolean } = {}
-          ): void => {
+          onNodeComplete: (node: Node, output: unknown, meta: NodeCompleteMeta = {}): void => {
             logger.debug(`[Workflow] Completed node: ${node.id}`, output);
             useExecutionStore.getState().setNodeOutput(node.id, output as StoreNodeOutput);
             // A node that works now is no longer a failure to retry.
@@ -561,8 +663,16 @@ export function useWorkflowRunner({
                   nextData.outputs = outputValues.length > 1 ? outputValues : undefined;
                   nextData.outputKey = meta.requestKey;
                   nextData.outputIsList = meta.isList ? true : undefined;
-                  // The saved copies of the old results are recorded again below.
-                  nextData.outputFiles = undefined;
+                  nextData.pendingBatch = undefined;
+                  nextData.outputTimes = meta.itemTimes;
+                  // Reused shots keep their local copies. Newly generated list
+                  // items have already been saved individually.
+                  const files = getOutputFiles(n.data);
+                  const kept = outputValues.flatMap((value) => {
+                    const path = batchFiles.get(value) || files[value];
+                    return path ? [[value, path]] : [];
+                  });
+                  nextData.outputFiles = kept.length ? Object.fromEntries(kept) : undefined;
                   nextData.outputItemKeys = meta.isList ? meta.itemKeys : undefined;
                   // New results: the pick made among the old ones no longer applies.
                   nextData.selectedOutputIndex = undefined;
@@ -583,7 +693,11 @@ export function useWorkflowRunner({
               })
             );
 
-            if (outputPayload && STORED_OUTPUT_NODE_TYPES.has(node.type as string)) {
+            if (
+              !meta.itemTimes &&
+              outputPayload &&
+              STORED_OUTPUT_NODE_TYPES.has(node.type as string)
+            ) {
               const outputType =
                 typeof payloadFields.type === 'string'
                   ? payloadFields.type
@@ -611,53 +725,8 @@ export function useWorkflowRunner({
               };
 
               const persistAndSaveOutput = async (value: string): Promise<void> => {
-                logger.debug('[Persist] Starting persist for node:', node.id, 'type:', outputType);
-
-                try {
-                  const localValue = await persistOutputToLocal(value, outputType, node.id);
-                  if (localValue !== value) rememberLocalCopy(value, localValue);
-
-                  const outputData = {
-                    type: outputType,
-                    value: localValue,
-                    originalUrl: value,
-                    nodeId: node.id,
-                    nodeType: node.type,
-                    prompt: (node.data as NodeData)?.prompt || (node.data as NodeData)?.text || '',
-                    model: outputPayload.metadata?.model || (node.data as NodeData)?.model || '',
-                    timestamp: Date.now(),
-                    workflowId: currentWorkflowIdRef.current,
-                  };
-
-                  try {
-                    const savedId = await db.saveOutput(outputData);
-                    logger.debug('[Persist] Output saved to database. ID:', savedId);
-                  } catch (dbErr) {
-                    logger.error('[Persist] Database save failed:', dbErr);
-                  }
-
-                  setWorkflowOutputs((prev) => [...prev, outputData]);
-                } catch (err) {
-                  logger.error('Failed to persist and save output:', err);
-
-                  const fallbackData = {
-                    type: outputType,
-                    value,
-                    nodeId: node.id,
-                    nodeType: node.type,
-                    prompt: (node.data as NodeData)?.prompt || (node.data as NodeData)?.text || '',
-                    model: outputPayload.metadata?.model || (node.data as NodeData)?.model || '',
-                    timestamp: Date.now(),
-                    workflowId: currentWorkflowIdRef.current,
-                  };
-
-                  try {
-                    await db.saveOutput(fallbackData);
-                  } catch (e) {
-                    logger.error('Failed to save fallback output:', e);
-                  }
-                  setWorkflowOutputs((prev) => [...prev, fallbackData]);
-                }
+                const path = await saveResult(node, value, outputType, meta.request);
+                if (path !== value) rememberLocalCopy(value, path);
               };
 
               // Every output of a multi-output run goes to the gallery.
@@ -706,9 +775,7 @@ export function useWorkflowRunner({
                     isStreaming: false,
                     runProgress: undefined,
                     error: error.message,
-                    ...(runDurationMs !== null
-                      ? { lastRunDurationMs: runDurationMs, lastRunAt: Date.now() }
-                      : {}),
+                    ...(runDurationMs !== null ? { lastRunDurationMs: runDurationMs } : {}),
                   },
                 };
               })
@@ -775,6 +842,7 @@ export function useWorkflowRunner({
             nodeOutputs: (workflowResult.nodeOutputs || {}) as ExecutionState['nodeOutputs'],
             scopeNodeIds: Array.from(scopedNodeIdSet),
             failedNodeIds: Array.from(runFailedNodeIds),
+            selection,
           };
           useExecutionStore.getState().endExecution(
             {
@@ -823,7 +891,6 @@ export function useWorkflowRunner({
         });
         setIsProcessing(false);
         setCurrentWorkflowId(null);
-        currentWorkflowIdRef.current = null;
         abortControllerRef.current = null;
         isRunningRef.current = false;
         logger.debug('[Workflow] Execution completed');
@@ -831,6 +898,7 @@ export function useWorkflowRunner({
     },
     [
       isProcessing,
+      reviewRun,
       nodes,
       edges,
       getExecutionScope,

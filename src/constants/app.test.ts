@@ -148,8 +148,9 @@ describe('app constants', () => {
       expect(PREVIEW_NODE_TYPES.has('audio')).toBe(true);
     });
 
-    it('should have 5 node types', () => {
-      expect(PREVIEW_NODE_TYPES.size).toBe(5);
+    it('includes ComfyUI alongside the other five generation nodes', () => {
+      expect(PREVIEW_NODE_TYPES.has('comfyui')).toBe(true);
+      expect(PREVIEW_NODE_TYPES.size).toBe(6);
     });
 
     it('should not contain non-preview node types', () => {

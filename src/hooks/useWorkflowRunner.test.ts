@@ -140,10 +140,12 @@ describe('useWorkflowRunner', () => {
   const renderHookWithDefaults = (
     nodes: Node[] = createTestNodes(),
     edges: Edge[] = createTestEdges(),
-    isProcessing: boolean = false
+    isProcessing: boolean = false,
+    reviewRun?: () => Promise<boolean>
   ) => {
     return renderHook(() =>
       useWorkflowRunner({
+        reviewRun,
         nodes,
         edges,
         setNodes: mockSetNodes,
@@ -163,6 +165,30 @@ describe('useWorkflowRunner', () => {
       })
     );
   };
+
+  it('leaves the previous run and history intact on preview cancellation', async () => {
+    const { executeWorkflow } = await import('../utils/workflowExecutor');
+    const review = vi.fn(async () => false);
+    const { result } = renderHookWithDefaults(undefined, undefined, false, review);
+    executionStateRef.current.failedNodeIds = ['node-1'];
+    const prior = executionStateRef.current;
+    const onStart = vi.fn();
+    await act(() => result.current.runWorkflow({ forceAll: true, onStart }));
+    expect(review).toHaveBeenCalledWith(
+      expect.objectContaining({ reuseOutputs: false }),
+      'Rerun all nodes'
+    );
+    expect(executionStateRef.current).toBe(prior);
+    expect(mockSetNodes).not.toHaveBeenCalled();
+    expect(mockSetIsProcessing).not.toHaveBeenCalled();
+    expect(mockAppendWorkflowHistory).not.toHaveBeenCalled();
+    expect(executeWorkflow).not.toHaveBeenCalled();
+    expect(onStart).not.toHaveBeenCalled();
+    review.mockResolvedValue(true);
+    await act(() => result.current.runWorkflow({ onStart }));
+    expect(onStart).toHaveBeenCalledOnce();
+    expect(executeWorkflow).toHaveBeenCalledOnce();
+  });
 
   describe('getExecutionScope', () => {
     it('should return all nodes and edges when targetNodeIds is null', () => {
@@ -451,8 +477,7 @@ describe('useWorkflowRunner', () => {
       expect(options.signal.aborted).toBe(false);
       expect(options.reuseOutputs).toBe(true);
       expect(options.forceNodeIds).toEqual([]);
-      // A full run of an unchanged workflow still produces something.
-      expect(options.rerunWhenUnchanged).toBe(true);
+      expect(options.rerunWhenUnchanged).toBe(false);
     });
 
     it('forces the targeted node to run and keeps its inputs', async () => {

@@ -80,6 +80,7 @@ export interface UseWorkflowPersistenceReturn {
     options?: LoadWorkflowOptions
   ) => Promise<void>;
   saveCurrentWorkflow: () => Promise<WorkflowDocument | null>;
+  restoreWorkflowVersion: (versionId: string) => Promise<void>;
   exportWorkflow: () => void;
   prepareWorkflowData: (
     id: string | undefined | null,
@@ -101,6 +102,7 @@ export const WORKFLOW_EXISTS_PREFIX = 'WORKFLOW_EXISTS:';
 
 /** Emitted (by the sidebar) after a saved workflow was renamed on disk. */
 export const WORKFLOW_RENAMED_EVENT = 'workflowRenamed';
+export const WORKFLOW_DELETED_EVENT = 'workflowDeleted';
 
 export interface WorkflowRenamedDetail {
   oldId: string;
@@ -173,6 +175,8 @@ const sanitizeNodesForSave = (nodes: Node[], { dropOutputs = false } = {}): Node
             outputKey: undefined,
             outputIsList: undefined,
             outputItemKeys: undefined,
+            outputFiles: undefined,
+            outputTimes: undefined,
             selectedOutputIndex: undefined,
             resolvedItems: undefined,
             uploads: undefined,
@@ -243,6 +247,7 @@ export function useWorkflowPersistence({
 
       const processedEdges = edges.map((edge) => ({
         ...edge,
+        selected: undefined,
         type: 'custom',
         animated: false,
         data: {
@@ -407,49 +412,9 @@ export function useWorkflowPersistence({
     }
   }, [activeWorkflow, prepareWorkflowData]);
 
-  /**
-   * Load a workflow
-   */
-  const loadWorkflow = useCallback(
-    async (
-      workflow: Workflow | WorkflowDocument,
-      options: LoadWorkflowOptions = {}
-    ): Promise<void> => {
-      const { onBeforeLoad, onAfterLoad } = options;
-
-      // Type guard to check if it's a Workflow with id
-      const workflowId =
-        (workflow as Workflow).id ||
-        (workflow as WorkflowDocument).id ||
-        (workflow as Workflow).name;
-
-      if (activeWorkflow && workflowId === activeWorkflow.id) return;
-
-      // Call beforeLoad callback (e.g., to hide welcome screen)
-      if (onBeforeLoad) {
-        onBeforeLoad();
-      }
-
-      // Auto-save current workflow before switching
-      if (activeWorkflow) {
-        await saveCurrentWorkflow();
-      }
-
-      const workflowData = (workflow as Workflow).data || workflow;
-      const migrated = migrateWorkflowDocument(workflowData as WorkflowDocument);
-      const workflowName =
-        (workflow as Workflow).name ||
-        (workflow as WorkflowDocument).name ||
-        migrated.name ||
-        migrated.metadata?.name ||
-        'Untitled';
-
-      const normalizedWorkflow: Workflow = {
-        id: migrated.id || workflowId || workflowName,
-        name: workflowName,
-        data: migrated,
-      };
-
+  const applyWorkflow = useCallback(
+    (normalizedWorkflow: Required<Workflow>, onAfterLoad?: LoadWorkflowOptions['onAfterLoad']) => {
+      const migrated = normalizedWorkflow.data;
       // Edges still waiting from startup belong to the canvas being replaced.
       if (pendingEdgesRef) pendingEdgesRef.current = [];
 
@@ -467,7 +432,7 @@ export function useWorkflowPersistence({
       setValidationErrors(migrationErrorsRef.current || []);
       setWorkflowMetadata({
         ...migrated.metadata,
-        name: migrated.metadata?.name || workflowName,
+        name: migrated.metadata?.name || normalizedWorkflow.name,
       });
       setActiveWorkflow(normalizedWorkflow);
       setOpenWorkflows((prev) => {
@@ -483,30 +448,31 @@ export function useWorkflowPersistence({
 
       // Defer edge setting to allow Handle components to mount in DOM
       // This prevents ReactFlow "handle not found" errors
-      requestAnimationFrame(() => {
-        // Force ReactFlow to register handles in its internal store
-        const nodeIds = (migrated.nodes || []).map((n: Node) => n.id);
-        nodeIds.forEach((id: string) => updateNodeInternals(id));
-
-        // Set edges after handles are registered
+      return new Promise<void>((resolve) => {
         requestAnimationFrame(() => {
-          setEdges(processedEdges);
+          // Force ReactFlow to register handles in its internal store
+          const nodeIds = (migrated.nodes || []).map((n: Node) => n.id);
+          nodeIds.forEach((id: string) => updateNodeInternals(id));
 
-          // Restore viewport (zoom and position) if available
-          if (migrated.viewport && reactFlowInstance) {
-            reactFlowInstance.setViewport(migrated.viewport, { duration: 800 });
-          }
+          // Set edges after handles are registered
+          requestAnimationFrame(() => {
+            setEdges(processedEdges);
 
-          // Call afterLoad callback
-          if (onAfterLoad) {
-            onAfterLoad(normalizedWorkflow);
-          }
+            // Restore viewport (zoom and position) if available
+            if (migrated.viewport && reactFlowInstance) {
+              reactFlowInstance.setViewport(migrated.viewport, { duration: 800 });
+            }
+
+            // Call afterLoad callback
+            if (onAfterLoad) {
+              onAfterLoad(normalizedWorkflow);
+            }
+            resolve();
+          });
         });
       });
     },
     [
-      activeWorkflow,
-      saveCurrentWorkflow,
       prepareEdges,
       setNodes,
       setEdges,
@@ -515,6 +481,93 @@ export function useWorkflowPersistence({
       updateNodeInternals,
       pendingEdgesRef,
     ]
+  );
+
+  /**
+   * Load a workflow
+   */
+  const loadWorkflow = useCallback(
+    async (
+      workflow: Workflow | WorkflowDocument,
+      options: LoadWorkflowOptions = {}
+    ): Promise<void> => {
+      const { onBeforeLoad, onAfterLoad } = options;
+
+      // Type guard to check if it's a Workflow with id
+      const workflowId =
+        (workflow as Workflow).id ||
+        (workflow as WorkflowDocument).id ||
+        (workflow as Workflow).name;
+
+      if (workflowId && workflowId === activeWorkflowRef.current?.id) return;
+
+      // Call beforeLoad callback (e.g., to hide welcome screen)
+      if (onBeforeLoad) {
+        onBeforeLoad();
+      }
+
+      // Auto-save current workflow before switching
+      if (activeWorkflowRef.current && !(await saveCurrentWorkflow())) {
+        notifyError('Could not save this workflow. Your canvas is still open.');
+        return;
+      }
+
+      const workflowData = (workflow as Workflow).data || workflow;
+      const migrated = migrateWorkflowDocument(workflowData as WorkflowDocument);
+      const workflowName =
+        (workflow as Workflow).name ||
+        (workflow as WorkflowDocument).name ||
+        migrated.name ||
+        migrated.metadata?.name ||
+        'Untitled';
+
+      const normalizedWorkflow = {
+        id: workflow.id || migrated.id || workflowName,
+        name: workflowName,
+        data: migrated,
+      };
+
+      await applyWorkflow(normalizedWorkflow, onAfterLoad);
+    },
+    [saveCurrentWorkflow, applyWorkflow]
+  );
+
+  const restoreWorkflowVersion = useCallback(
+    async (versionId: string) => {
+      if (!activeWorkflow || activeWorkflowRef.current?.id !== activeWorkflow.id) {
+        throw new Error('Open a saved workflow before restoring a version.');
+      }
+      const { id, name } = activeWorkflow;
+      // Load first. Saving the current canvas may rotate the oldest version out.
+      const snapshot = await invoke('load_workflow_version', { id, versionId });
+      const data = snapshot.data;
+      if (
+        snapshot.id !== id ||
+        !Array.isArray(data?.nodes) ||
+        !Array.isArray(data.edges) ||
+        data.nodes.some((node) => !node || typeof node !== 'object' || !('id' in node)) ||
+        data.edges.some(
+          (edge) => !edge || typeof edge !== 'object' || !('source' in edge) || !('target' in edge)
+        )
+      ) {
+        throw new Error('This version is damaged or belongs to another workflow.');
+      }
+      const document = migrateWorkflowDocument(data);
+      document.id = id;
+      document.name = name;
+      document.metadata = { ...document.metadata, name };
+      if (activeWorkflowRef.current?.id !== id || !(await saveCurrentWorkflow())) {
+        throw new Error('Could not save the current canvas. Nothing was restored.');
+      }
+      if (activeWorkflowRef.current?.id !== id) throw new Error('The open workflow changed.');
+      await invoke('save_workflow', {
+        name,
+        data: document as unknown as WorkflowData,
+        overwrite: true,
+      });
+      await applyWorkflow({ id, name, data: document });
+    },
+    [activeWorkflow, saveCurrentWorkflow, applyWorkflow]
   );
 
   /**
@@ -579,6 +632,21 @@ export function useWorkflowPersistence({
       setOpenWorkflows((prev) => prev.map(renamed));
     });
   }, []);
+
+  // Switching away from a deleted workflow must not auto-save it back to disk.
+  useEffect(
+    () =>
+      on<string>(WORKFLOW_DELETED_EVENT, ({ detail: id }) => {
+        setOpenWorkflows((prev) => prev.filter((workflow) => workflow.id !== id));
+        if (activeWorkflowRef.current?.id !== id) return;
+        activeWorkflowRef.current = null;
+        saveCurrentWorkflowRef.current = null;
+        setActiveWorkflow(null);
+        setWorkflowMetadata(null);
+        setHasUnsavedChanges(false);
+      }),
+    []
+  );
 
   // Keep refs in sync
   useEffect(() => {
@@ -708,7 +776,19 @@ export function useWorkflowPersistence({
     }
   }, [pendingEdgesRef]);
 
+  // Progress events can postpone the usual draft write for the entire batch.
+  // Save its recovery key as soon as it appears and clear it on completion.
+  const previousBatches = useRef('');
   useEffect(() => {
+    const batches = nodes
+      .filter((node) => node.data.pendingBatch)
+      .map((node) => JSON.stringify(node.data.pendingBatch))
+      .join();
+    if (batches !== previousBatches.current) {
+      previousBatches.current = batches;
+      writeLocalDraft();
+      return;
+    }
     const timer = setTimeout(writeLocalDraft, LOCAL_DRAFT_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [nodes, edges, workflowMetadata, activeWorkflow, writeLocalDraft]);
@@ -740,6 +820,7 @@ export function useWorkflowPersistence({
     // Functions
     saveWorkflow,
     loadWorkflow,
+    restoreWorkflowVersion,
     saveCurrentWorkflow,
     exportWorkflow,
     prepareWorkflowData,

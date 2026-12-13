@@ -102,12 +102,13 @@ describe('isGenerationNode / getOutputDataType', () => {
   it('recognises the node types that call a provider', () => {
     expect([...GENERATION_NODE_TYPES].sort()).toEqual([
       'audio',
+      'comfyui',
       'image',
       'text',
       'upscaler',
       'video',
     ]);
-    for (const type of ['text', 'image', 'upscaler', 'video', 'audio']) {
+    for (const type of ['text', 'image', 'comfyui', 'upscaler', 'video', 'audio']) {
       expect(isGenerationNode({ type })).toBe(true);
     }
     for (const type of ['media', 'chip', 'display-text', 'markdown', 'save-media', '']) {
@@ -118,6 +119,7 @@ describe('isGenerationNode / getOutputDataType', () => {
 
   it('maps each node kind to the type of data it produces', () => {
     expect(getOutputDataType('text')).toBe('text');
+    expect(getOutputDataType('comfyui')).toBe('image');
     expect(getOutputDataType('image')).toBe('image');
     expect(getOutputDataType('upscaler')).toBe('image');
     expect(getOutputDataType('video')).toBe('video');

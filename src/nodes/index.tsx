@@ -14,6 +14,10 @@ import ImageNode, {
   NODE_TYPE as IMAGE_TYPE,
   createNode as createImageNode,
 } from './core/ImageNode';
+import ComfyUINode, {
+  NODE_TYPE as COMFYUI_TYPE,
+  createNode as createComfyUINode,
+} from './core/ComfyUINode';
 import UpscalerNode, {
   NODE_TYPE as UPSCALER_TYPE,
   createNode as createUpscalerNode,
@@ -170,6 +174,12 @@ const builtInNodeTypes: Record<string, NodeTypeDefinition> = {
       handles: getNodeSchema(IMAGE_TYPE)?.handles || [],
     },
   },
+  [COMFYUI_TYPE]: {
+    component: withNodeErrorBoundary(asNodeComponent(ComfyUINode), COMFYUI_TYPE),
+    defaultData: {
+      handles: getNodeSchema(COMFYUI_TYPE)?.handles || [],
+    },
+  },
   [UPSCALER_TYPE]: {
     component: withNodeErrorBoundary(asNodeComponent(UpscalerNode), UPSCALER_TYPE),
     defaultData: {
@@ -243,6 +253,7 @@ export const nodeTypes: Record<string, NodeTypeDefinition> = {
 export const nodeCreators: Record<string, NodeCreator> = {
   [TEXT_TYPE]: asNodeCreator(createTextNode),
   [IMAGE_TYPE]: asNodeCreator(createImageNode),
+  [COMFYUI_TYPE]: asNodeCreator(createComfyUINode),
   [UPSCALER_TYPE]: asNodeCreator(createUpscalerNode),
   [VIDEO_TYPE]: asNodeCreator(createVideoNode),
   [AUDIO_TYPE]: asNodeCreator(createAudioNode),
@@ -268,6 +279,12 @@ export const nodeDefinitions: NodeDefinition[] = [
     label: 'Image',
     description:
       'Generate or edit images. Inputs: "in" (prompt text, or images to edit) and "reference" (images that guide the look: a character, a product, a style).',
+    category: 'Process',
+  },
+  {
+    type: COMFYUI_TYPE,
+    label: 'ComfyUI',
+    description: 'Generate images from an imported ComfyUI API workflow.',
     category: 'Process',
   },
   {

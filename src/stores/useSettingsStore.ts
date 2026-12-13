@@ -36,6 +36,7 @@ export interface SettingsState {
   // Service URLs
   ollamaBaseUrl: string;
   lmStudioBaseUrl: string;
+  comfyuiBaseUrl: string;
 
   // Paths
   defaultSaveLocation: string;
@@ -80,6 +81,7 @@ export interface SettingsActions {
   setGeminiApiKey: (value: string) => void;
   setOllamaBaseUrl: (value: string) => void;
   setLmStudioBaseUrl: (value: string) => void;
+  setComfyuiBaseUrl: (value: string) => void;
   setDefaultSaveLocation: (value: string) => void;
   setFfmpegPath: (value: string) => void;
   setShowTemplates: (value: boolean) => void;
@@ -130,6 +132,7 @@ const DEFAULT_SETTINGS: SettingsState = {
   // Service URLs
   ollamaBaseUrl: 'http://localhost:11434',
   lmStudioBaseUrl: 'http://localhost:1234',
+  comfyuiBaseUrl: '',
 
   // Paths
   defaultSaveLocation: 'Downloads/noder',
@@ -205,6 +208,10 @@ export const useSettingsStore = create<SettingsStore>()(
       },
       setLmStudioBaseUrl: (value) => {
         set({ lmStudioBaseUrl: value });
+        get().saveToTauri();
+      },
+      setComfyuiBaseUrl: (value) => {
+        set({ comfyuiBaseUrl: value });
         get().saveToTauri();
       },
 
@@ -345,6 +352,7 @@ export const useSettingsStore = create<SettingsStore>()(
           geminiApiKey: DEFAULT_SETTINGS.geminiApiKey,
           ollamaBaseUrl: DEFAULT_SETTINGS.ollamaBaseUrl,
           lmStudioBaseUrl: DEFAULT_SETTINGS.lmStudioBaseUrl,
+          comfyuiBaseUrl: DEFAULT_SETTINGS.comfyuiBaseUrl,
           defaultSaveLocation: DEFAULT_SETTINGS.defaultSaveLocation,
           ffmpegPath: DEFAULT_SETTINGS.ffmpegPath,
           showTemplates: DEFAULT_SETTINGS.showTemplates,
@@ -391,6 +399,7 @@ export const useSettingsStore = create<SettingsStore>()(
             // Service URLs
             ollamaBaseUrl: settings.ollama_base_url || DEFAULT_SETTINGS.ollamaBaseUrl,
             lmStudioBaseUrl: settings.lm_studio_base_url || DEFAULT_SETTINGS.lmStudioBaseUrl,
+            comfyuiBaseUrl: settings.comfyui_base_url || DEFAULT_SETTINGS.comfyuiBaseUrl,
 
             // Paths
             defaultSaveLocation:
@@ -490,6 +499,7 @@ export const useSettingsStore = create<SettingsStore>()(
                   // Service URLs
                   ollama_base_url: state.ollamaBaseUrl || DEFAULT_SETTINGS.ollamaBaseUrl,
                   lm_studio_base_url: state.lmStudioBaseUrl || DEFAULT_SETTINGS.lmStudioBaseUrl,
+                  comfyui_base_url: state.comfyuiBaseUrl.trim() || null,
 
                   // Paths
                   default_save_location:

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="public/noderBG.png" alt="noder logo" width="120" />
+  <img src="src-tauri/icons/128x128@2x.png" alt="noder logo" width="120" />
 </p>
 
 <h1 align="center">noder</h1>
@@ -165,6 +165,7 @@ Settings.
 | Google Gemini | Text nodes | Gemini API key |
 | Ollama | Text nodes with local models | Ollama base URL, default `http://localhost:11434` |
 | LM Studio | Text nodes with local OpenAI-compatible models | LM Studio base URL, default `http://localhost:1234` |
+| ComfyUI | Imported image workflows | Trusted server base URL, blank by default |
 | Replicate | Text, image, video, audio and upscaling nodes; media uploads | Replicate API key |
 | fal.ai | Image, video, audio and upscaling nodes | fal API key |
 
@@ -182,19 +183,57 @@ Numeric settings are fitted to what the model accepts (a 5-second duration becom
 on a model that offers 6, 8 or 10). When a schema cannot be read, the common field
 names are sent instead.
 
+**Run preview** opens before workflow runs, single-node runs, selected-item
+regeneration and retries. It shows cached results, planned requests, local jobs
+and which local files would go to each provider. It checks credentials, files,
+FFmpeg and connected inputs. Preview may fetch model schemas and read local files.
+Generation, uploads and saves wait for confirmation.
+
+Counts for generated lists assume the configured item limit. Cost estimates use
+cached fal.ai pricing and approximate rates for supported Replicate templates.
+Time uses the longest prior node duration in each parallel layer. Incomplete
+estimates appear as unavailable. Actual results, charges and timing can vary.
+
 A run only calls a provider for nodes whose model, settings or inputs changed since
 their last run; unchanged nodes reuse their output. Running a single node, or
-retrying a failed one, always runs it again, and Shift+click on Run runs every node
-again. Stop cancels requests in flight.
+retrying a failed one, requests fresh results except for completed items in an
+interrupted batch. Shift+click on Run runs every node again. Stop cancels requests
+in flight. When a Replicate URL expires, noder checks the saved gallery file before
+regenerating the result.
 
 A node with a list connected runs once per item, three at a time, and keeps each
 item's result: changing one item only generates that item again, and items that
-finished before a failure are not paid for twice.
+finished before a failure are saved individually. Reopen the draft and press Run
+to resume from those results. Keep the gallery entries and downloaded files for
+shots you want to reuse.
+
+To redo one shot, preview it and click **Regenerate #** on the node. For several
+shots, click **Select**, choose the thumbnails, then **Regenerate**. Run the
+workflow to update dependent nodes. If the inputs changed, refresh the list with
+Run before selecting shots.
+
+In the gallery list view, **Pin** keeps a favorite in the **Pinned** filter. Use
+**Compare** to review versions side by side. **Create variation** opens a new
+editable node with the resolved prompt, provider, model and common settings from a
+newly generated result. Reconnect any source media before running it.
 
 Default models are stored in Settings and can be changed per node. Current defaults
 include OpenRouter `openai/gpt-4o-mini` for text, Replicate `black-forest-labs/flux-2-klein-4b`
 for image, `lightricks/ltx-2-fast` for video, `google/lyria-2` for audio, and
 `recraft-ai/recraft-crisp-upscale` for upscaling.
+
+### ComfyUI image workflows
+
+1. In ComfyUI, use [File → Export (API)](https://github.com/Comfy-Org/ComfyUI/blob/master/script_examples/basic_api_example.py) with a **Save Image** or **Preview Image** output.
+2. Set **ComfyUI Base URL** in noder Settings on the machine you want to use. For a server on the same Windows PC, use `http://127.0.0.1:8188`. Clear the setting to disable submissions.
+3. Add **ComfyUI** on the canvas and import the JSON. Check the prompt, seed and output mappings in the inspector. Connect text or a list to override the prompt. Blank overrides preserve the exported values. Change the seed for a different sample.
+4. Review the destination and any downstream transfers in **Run preview**. Confirm to queue the graph. Images from the selected output are saved locally and appear in the gallery. Lists keep the first image per item.
+
+Only use trusted workflows and servers. The whole graph is stored in the noder
+workflow and sent to the configured server. Other output nodes can execute too.
+Remove embedded secrets before importing or sharing. Models, custom nodes and
+referenced input files must already be available on the server. Stop requests
+removal from the queue. A running job can still finish on the server.
 
 ---
 
@@ -206,6 +245,7 @@ for image, `lightricks/ltx-2-fast` for video, `google/lyria-2` for audio, and
 | Image | Generate or edit images. Ports: prompt or image to edit, reference images. |
 | Video | Generate video. Ports: prompt or input, start frame, end frame, reference, audio. |
 | Audio | Generate music, speech, or sound from prompts; a connected clip is a voice sample for models that take one. |
+| ComfyUI | Run an API-format workflow with optional prompt and seed overrides and collect images. |
 | Upscaler | Enhance or upscale generated or connected images. |
 | Media | Import local image, video, or audio assets into the workflow. |
 | Chip | Reusable text value for prompt placeholders such as `__CHARACTER__`. |
@@ -241,9 +281,25 @@ On macOS, use `Cmd` instead of `Ctrl`.
 
 ---
 
+## Workflow version history
+
+Save a workflow with the disk button next to its title. Open **Version history**
+beside the name to see up to 30 earlier saves, with dates and node and connection
+counts. Each changed save keeps the previous graph. Panning and zooming alone
+do not create versions.
+
+Choose **Restore…** and **Confirm restore** to return to an earlier graph.
+noder saves the current canvas first, including unsaved edits. If it cannot
+save, the current canvas stays open. After restarting, open the named workflow
+from **Workflows** to access its history.
+
+Versions stay on this machine and follow the workflow when renamed. Deleting
+the workflow removes its versions. External media files are referenced by
+path or URL, so restoring a version cannot recover a deleted media file.
+
 ## Data Storage
 
-- **Saved workflows:** Tauri app data directory, under `workflows/`.
+- **Saved workflows:** Tauri app data directory, under `workflows/`. Earlier saves live in `workflows/.versions/`.
 - **Settings:** Tauri app data directory.
 - **API keys:** operating system credential store when running in the desktop app.
 - **Generated/downloaded media:** defaults to `Downloads/noder`.

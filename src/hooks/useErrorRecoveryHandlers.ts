@@ -12,6 +12,7 @@ export interface ErrorRecoveryHandlersConfig {
     retryFailed?: boolean;
     skipFailed?: boolean;
     continueOnError?: boolean;
+    onStart?: () => void;
   }) => void;
 }
 
@@ -29,20 +30,26 @@ export function useErrorRecoveryHandlers({
 }: ErrorRecoveryHandlersConfig): ErrorRecoveryHandlersResult {
   const handleRetryNode = useCallback(
     (nodeId: string): void => {
-      removeFailedNode(nodeId);
-      setNodes((nds) =>
-        nds.map((n) => ({
-          ...n,
-          className: n.id === nodeId ? (n.className || '').replace(' error', '') : n.className,
-          data: n.id === nodeId ? { ...n.data, error: null } : n.data,
-        }))
-      );
-      runWorkflow({ trigger: 'retry-node', resume: true, retryNodeIds: [nodeId] });
+      runWorkflow({
+        trigger: 'retry-node',
+        resume: true,
+        retryNodeIds: [nodeId],
+        onStart: () => {
+          removeFailedNode(nodeId);
+          setNodes((nds) =>
+            nds.map((n) => ({
+              ...n,
+              className: n.id === nodeId ? (n.className || '').replace(' error', '') : n.className,
+              data: n.id === nodeId ? { ...n.data, error: null } : n.data,
+            }))
+          );
+        },
+      });
     },
     [removeFailedNode, runWorkflow, setNodes]
   );
 
-  const handleRetryAll = useCallback((): void => {
+  const clearAllErrors = useCallback((): void => {
     clearFailedNodes();
     setNodes((nds) =>
       nds.map((n) => ({
@@ -51,20 +58,21 @@ export function useErrorRecoveryHandlers({
         data: { ...n.data, error: null },
       }))
     );
-    runWorkflow({ trigger: 'retry-all', resume: true, retryFailed: true });
-  }, [clearFailedNodes, runWorkflow, setNodes]);
+  }, [clearFailedNodes, setNodes]);
+
+  const handleRetryAll = useCallback((): void => {
+    runWorkflow({ trigger: 'retry-all', resume: true, retryFailed: true, onStart: clearAllErrors });
+  }, [clearAllErrors, runWorkflow]);
 
   const handleSkipErrors = useCallback((): void => {
-    clearFailedNodes();
-    setNodes((nds) =>
-      nds.map((n) => ({
-        ...n,
-        className: (n.className || '').replace(' error', ''),
-        data: { ...n.data, error: null },
-      }))
-    );
-    runWorkflow({ trigger: 'skip-errors', resume: true, skipFailed: true, continueOnError: true });
-  }, [clearFailedNodes, runWorkflow, setNodes]);
+    runWorkflow({
+      trigger: 'skip-errors',
+      resume: true,
+      skipFailed: true,
+      continueOnError: true,
+      onStart: clearAllErrors,
+    });
+  }, [clearAllErrors, runWorkflow]);
 
   return {
     handleRetryNode,

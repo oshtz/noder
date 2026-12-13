@@ -34,6 +34,7 @@ import { confirmAction, notifyError } from '../utils/appFeedback';
 import { logger } from '../utils/logger';
 interface OutputGalleryProps {
   outputs?: Output[];
+  onCreateVariation?: (output: Output) => void;
   onClose?: () => void;
   database?: Database | null;
   onDraggingChange?: (isDragging: boolean) => void;
@@ -42,9 +43,11 @@ interface OutputGalleryProps {
 }
 
 const ITEMS_PER_PAGE = 20;
+const EMPTY_OUTPUTS: Output[] = [];
 
 export const OutputGallery: React.FC<OutputGalleryProps> = ({
-  outputs = [],
+  outputs = EMPTY_OUTPUTS,
+  onCreateVariation,
   onClose,
   database = null,
   onDraggingChange = null,
@@ -56,8 +59,9 @@ export const OutputGallery: React.FC<OutputGalleryProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [allOutputs, setAllOutputs] = useState<Output[]>(outputs);
   const [isLoading, setIsLoading] = useState(false);
-  const [currentPage, setCurrentPage] = useState(0);
-  const [hasMore, setHasMore] = useState(true);
+  const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [pinPending, setPinPending] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
 
   // UI state
   const [isInfoCollapsed, setIsInfoCollapsed] = useState(false);
@@ -94,7 +98,7 @@ export const OutputGallery: React.FC<OutputGalleryProps> = ({
   const viewerRef = useRef<HTMLDivElement>(null);
   const panStartRef = useRef<PanPosition>({ x: 0, y: 0 });
   const gridRef = useRef<HTMLDivElement>(null);
-  const initialLoadRequestedRef = useRef(false);
+  const loadRequest = useRef(0);
 
   // Use file converter hook
   const { convertedSrcs, loadingImages, convertLocalFile, getDisplaySrc } = useLocalFileConverter();
@@ -126,6 +130,10 @@ export const OutputGallery: React.FC<OutputGalleryProps> = ({
 
     return filtered;
   }, [allOutputs, filterType, searchQuery]);
+
+  useEffect(() => {
+    setSelectedIndex((index) => Math.min(index, Math.max(0, filteredOutputs.length - 1)));
+  }, [filteredOutputs.length]);
 
   // Keep compare indices in bounds
   useEffect(() => {
@@ -366,54 +374,75 @@ export const OutputGallery: React.FC<OutputGalleryProps> = ({
     filteredOutputs.length,
   ]);
 
-  // Load outputs from database
+  // Refresh pins on open. Apply the filter in storage before paginating.
+  const getOutputs = database?.isInitialized ? database.getOutputs : undefined;
+  const canPin = !!(database?.isInitialized && database.setOutputPinned);
   const loadOutputs = useCallback(
-    async (page: number = 0): Promise<void> => {
-      if (!database?.isInitialized || isLoading) return;
-
+    async (offset: number): Promise<void> => {
+      if (!getOutputs) return;
+      const request = ++loadRequest.current;
       setIsLoading(true);
       try {
-        const offset = page * ITEMS_PER_PAGE;
-        const loadedOutputs = await database.getOutputs({ limit: ITEMS_PER_PAGE, offset });
-
-        if (loadedOutputs && loadedOutputs.length > 0) {
-          if (page === 0) {
-            setAllOutputs(loadedOutputs);
-          } else {
-            setAllOutputs((prev) => [...prev, ...loadedOutputs]);
-          }
-          setHasMore(loadedOutputs.length === ITEMS_PER_PAGE);
-          setCurrentPage(page);
-        } else {
-          setHasMore(false);
-        }
+        const rows = await getOutputs({ limit: ITEMS_PER_PAGE, offset, pinnedOnly });
+        if (request !== loadRequest.current) return;
+        const unsaved = pinnedOnly ? [] : outputs.filter((output) => !output.id);
+        setAllOutputs((prev) => [...(offset ? prev : unsaved), ...rows]);
+        setHasMore(rows.length === ITEMS_PER_PAGE);
       } catch (error) {
+        if (request !== loadRequest.current) return;
         logger.error('Failed to load outputs:', error);
+        notifyError('Failed to load outputs. Please try again.');
       } finally {
-        setIsLoading(false);
+        if (request === loadRequest.current) setIsLoading(false);
       }
     },
-    [database, isLoading]
+    [getOutputs, outputs, pinnedOnly]
   );
 
   useEffect(() => {
-    if (database?.isInitialized && allOutputs.length === 0 && !initialLoadRequestedRef.current) {
-      initialLoadRequestedRef.current = true;
-      loadOutputs(0);
-    }
-  }, [database?.isInitialized, allOutputs.length, loadOutputs]);
-
-  useEffect(() => {
-    if (outputs && outputs.length > 0) {
+    if (getOutputs) {
+      void loadOutputs(0);
+    } else {
+      loadRequest.current++;
+      setIsLoading(false);
       setAllOutputs(outputs);
     }
-  }, [outputs]);
+  }, [getOutputs, outputs, loadOutputs]);
 
-  const handleLoadMore = useCallback((): void => {
-    if (hasMore && !isLoading) {
-      loadOutputs(currentPage + 1);
+  const handleLoadMore = (): void => {
+    // Deleting or unpinning can shorten an earlier page.
+    if (hasMore && !isLoading && !pinPending) {
+      void loadOutputs(allOutputs.filter((output) => output.id).length);
     }
-  }, [hasMore, isLoading, loadOutputs, currentPage]);
+  };
+
+  const handleTogglePin = async (output: Output): Promise<void> => {
+    if (!database?.setOutputPinned || pinPending) return;
+    setPinPending(true);
+    try {
+      const pinned = !output.pinned;
+      await database.setOutputPinned(Number(output.id), pinned);
+      setAllOutputs((prev) =>
+        pinnedOnly
+          ? prev.filter((row) => row.id !== output.id)
+          : prev.map((row) => (row.id === output.id ? { ...row, pinned: Number(pinned) } : row))
+      );
+    } catch (error) {
+      logger.error('Failed to update output pin:', error);
+      notifyError('Failed to update pin. Please try again.');
+    } finally {
+      setPinPending(false);
+    }
+  };
+
+  const togglePinnedOnly = (): void => {
+    if (pinPending) return;
+    setIsLoading(true);
+    setPinnedOnly((prev) => !prev);
+    setSelectedIndex(0);
+    setAllOutputs([]);
+    resetZoom();
+  };
 
   const handleDeleteOutput = useCallback(
     async (outputId: string): Promise<void> => {
@@ -431,20 +460,13 @@ export const OutputGallery: React.FC<OutputGalleryProps> = ({
 
       try {
         await database.deleteOutput(outputId);
-        const newOutputs = allOutputs.filter((o) => o.id !== outputId);
-        setAllOutputs(newOutputs);
-
-        if (newOutputs.length === 0) {
-          setSelectedIndex(0);
-        } else if (selectedIndex >= newOutputs.length) {
-          setSelectedIndex(newOutputs.length - 1);
-        }
+        setAllOutputs((prev) => prev.filter((output) => output.id !== outputId));
       } catch (error) {
         logger.error('Failed to delete output:', error);
         notifyError('Failed to delete output. Please try again.');
       }
     },
-    [database, allOutputs, selectedIndex]
+    [database]
   );
 
   // Drag handlers
@@ -492,7 +514,7 @@ export const OutputGallery: React.FC<OutputGalleryProps> = ({
   );
 
   // Empty state
-  if (!allOutputs || allOutputs.length === 0) {
+  if (!allOutputs.length && !pinnedOnly && !isLoading && !hasMore) {
     return <GalleryEmptyState />;
   }
 
@@ -516,6 +538,8 @@ export const OutputGallery: React.FC<OutputGalleryProps> = ({
           onSearchChange={setSearchQuery}
           filterType={filterType}
           onFilterChange={setFilterType}
+          pinnedOnly={pinnedOnly}
+          onTogglePinned={canPin ? togglePinnedOnly : undefined}
           viewMode={viewMode}
           onViewModeChange={setViewMode}
           showShortcuts={showShortcuts}
@@ -529,7 +553,20 @@ export const OutputGallery: React.FC<OutputGalleryProps> = ({
 
         {showShortcuts && <GalleryShortcuts onClose={() => setShowShortcuts(false)} />}
 
-        {viewMode === 'grid' ? (
+        {!filteredOutputs.length ? (
+          <div className="gallery-viewer" role="status">
+            {isLoading
+              ? 'Loading outputs…'
+              : pinnedOnly && !allOutputs.length && !hasMore
+                ? 'No pinned outputs yet'
+                : 'No matching outputs'}
+            {hasMore && getOutputs && !isLoading && (
+              <button className="filter-btn" onClick={handleLoadMore}>
+                Load more outputs
+              </button>
+            )}
+          </div>
+        ) : viewMode === 'grid' ? (
           <GalleryGridView
             outputs={filteredOutputs}
             gridRef={gridRef}
@@ -590,6 +627,9 @@ export const OutputGallery: React.FC<OutputGalleryProps> = ({
             isInfoCollapsed={isInfoCollapsed}
             databaseInitialized={database?.isInitialized || false}
             onDeleteOutput={handleDeleteOutput}
+            onTogglePin={canPin ? handleTogglePin : undefined}
+            pinPending={pinPending || isLoading}
+            onCreateVariation={onCreateVariation}
           />
         )}
 

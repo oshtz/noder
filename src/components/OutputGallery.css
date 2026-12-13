@@ -946,6 +946,17 @@
   opacity: 0.9;
 }
 
+.action-button.pin-button {
+  color: var(--text-color);
+  background: transparent;
+  border: 1px solid var(--node-border);
+}
+
+.action-button.pin-button[aria-pressed='true'] {
+  border-color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 15%, transparent);
+}
+
 .action-button.download-button {
   background: var(--primary-color);
 }

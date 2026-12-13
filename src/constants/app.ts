@@ -80,7 +80,14 @@ export const TEMPLATE_STORAGE_KEY = 'noder-workflow-templates';
 // Node Types
 // ============================================================================
 
-export const PREVIEW_NODE_TYPES = new Set(['text', 'image', 'upscaler', 'video', 'audio']);
+export const PREVIEW_NODE_TYPES = new Set([
+  'text',
+  'image',
+  'upscaler',
+  'comfyui',
+  'video',
+  'audio',
+]);
 
 /** Local media tools (ffmpeg). */
 export const MEDIA_TOOL_NODE_TYPES = ['extract-frame', 'join-clips', 'add-audio', 'trim-clip'];

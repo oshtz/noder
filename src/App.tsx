@@ -20,6 +20,9 @@ import { TEMPLATE_STORAGE_KEY } from './constants/app';
 import { getValidator } from './utils/handleValidation';
 import { emit, on } from './utils/eventBus';
 import * as db from './utils/database';
+import { readVariation } from './engine/variation';
+import { isTauriRuntime } from './utils/runtime';
+import { notifyError, notifyInfo, notifySuccess } from './utils/appFeedback';
 import { workflowTemplates } from './utils/workflowTemplates';
 import { getLayoutedElements, LAYOUT_DIRECTION } from './utils/layoutEngine';
 import { sortNodesForReactFlow } from './utils/createNode';
@@ -36,6 +39,8 @@ import type { Database as GalleryDatabase, Output } from './components/gallery';
 
 // Component imports
 import NodeSelector from './components/NodeSelector';
+import { RunPreviewDialog } from './components/RunPreviewDialog';
+import { useRunPreview } from './hooks/useRunPreview';
 import CommandDock from './components/CommandDock';
 import NodeInspectorPanel from './components/NodeInspectorPanel';
 import ConnectionHintOverlay from './components/ConnectionHintOverlay';
@@ -82,7 +87,7 @@ import { useAutoUpdate } from './hooks/useAutoUpdate';
 import { useValidationErrors } from './hooks/useValidationErrors';
 import { useContextualSurfaces } from './hooks/useContextualSurfaces';
 import { useShowAssistantPanel, useSettingsStore } from './stores/useSettingsStore';
-import { useExecutionProgress } from './stores/useExecutionStore';
+import { useExecutionProgress, useExecutionStore } from './stores/useExecutionStore';
 import { useSidebarProps } from './hooks/useSidebarProps';
 import { setGlobalWorkflowRefs } from './context/WorkflowContext';
 
@@ -208,6 +213,7 @@ function App(): React.ReactElement {
     hasUnsavedChanges,
     workflowMetadata,
     saveWorkflow,
+    restoreWorkflowVersion,
     loadWorkflow,
     saveCurrentWorkflow,
     exportWorkflow,
@@ -290,7 +296,9 @@ function App(): React.ReactElement {
   });
 
   // Workflow runner hook - API keys are read from useSettingsStore internally
+  const { reviewRun, dialog } = useRunPreview(activeWorkflow?.id);
   const { runWorkflow, stopWorkflow } = useWorkflowRunner({
+    reviewRun,
     nodes,
     edges,
     setNodes,
@@ -652,6 +660,44 @@ function App(): React.ReactElement {
     [nodes, edges, setNodes, reactFlowInstance, takeSnapshot]
   );
 
+  const createVariation = (output: Output): void => {
+    const variation = output.recipe && readVariation(output.recipe);
+    if (!variation) {
+      notifyError('Could not read the saved generation settings.');
+      return;
+    }
+    const position = reactFlowInstance?.screenToFlowPosition({
+      x: window.innerWidth / 2 - 150,
+      y: window.innerHeight / 2 - 120,
+    });
+    takeSnapshot(true);
+    const id = handleAddNode(variation.type, position);
+    if (!id) return;
+    setNodes((current) =>
+      current.map((node) =>
+        node.id === id
+          ? { ...node, selected: true, data: { ...node.data, ...variation.data } }
+          : node.selected
+            ? { ...node, selected: false }
+            : node
+      )
+    );
+    setSelectedNodeId(id);
+    setShowCanvasGallery(false);
+    if (variation.needsMedia) {
+      notifyInfo('Reconnect the media inputs before generating this variation.');
+    }
+  };
+
+  const restoreVersion = async (versionId: string) => {
+    await restoreWorkflowVersion(versionId);
+    executionStateRef.current = { nodeOutputs: {}, scopeNodeIds: [], failedNodeIds: [] };
+    useExecutionStore.getState().reset();
+    clearFailedNodes();
+    setSelectedNodeId(null);
+    notifySuccess('Your previous canvas is in version history.', 'Version restored');
+  };
+
   const handleRunNode = useCallback(
     (nodeId: string): void => {
       void runWorkflow({ targetNodeIds: [nodeId], trigger: 'inspector-node-run' });
@@ -662,9 +708,9 @@ function App(): React.ReactElement {
   // A node asking to be run (Tab in its prompt, its Generate button).
   useEffect(() => {
     return on(RUN_NODE_EVENT, (event) => {
-      const nodeId = (event as { detail?: RunNodeDetail }).detail?.nodeId;
+      const { nodeId, itemIndices } = (event as { detail?: RunNodeDetail }).detail ?? {};
       if (nodeId) {
-        void runWorkflow({ targetNodeIds: [nodeId], trigger: 'node-submit' });
+        void runWorkflow({ targetNodeIds: [nodeId], itemIndices, trigger: 'node-submit' });
       }
     });
   }, [runWorkflow]);
@@ -749,14 +795,18 @@ function App(): React.ReactElement {
       )}
 
       <ErrorBoundary level={'sidebar' as 'canvas' | 'node' | 'component'} showDetails={false}>
-        <Sidebar {...sidebarProps} />
+        <Sidebar {...sidebarProps} onCreateVariation={createVariation} />
       </ErrorBoundary>
 
       {!showWelcome && (
         <WorkflowTitleChip
+          key={activeWorkflow?.id}
           activeWorkflow={activeWorkflow}
           hasUnsavedChanges={hasUnsavedChanges}
-          onSave={saveCurrentWorkflow}
+          onSave={
+            activeWorkflow ? saveCurrentWorkflow : isTauriRuntime() ? saveWorkflow : undefined
+          }
+          onRestoreVersion={isTauriRuntime() && !isProcessing ? restoreVersion : undefined}
         />
       )}
 
@@ -879,6 +929,7 @@ function App(): React.ReactElement {
         <div className="canvas-gallery-panel">
           <Suspense fallback={<div className="loading-placeholder">Loading gallery...</div>}>
             <CanvasOutputGallery
+              onCreateVariation={createVariation}
               outputs={normalizedWorkflowOutputs}
               onClose={() => setShowCanvasGallery(false)}
               database={database as unknown as GalleryDatabase}
@@ -923,6 +974,8 @@ function App(): React.ReactElement {
           </Suspense>
         </ErrorBoundary>
       )}
+
+      <RunPreviewDialog {...dialog} />
 
       {showErrorRecovery && failedNodes.length > 0 && (
         <ErrorRecoveryPanel

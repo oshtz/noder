@@ -934,7 +934,7 @@ describe('executeWorkflow: reusing stored outputs', () => {
       const stored = await runAndStoreOutputs(
         [
           createMediaNode('media1', { mediaPath: '/local/path/photo.png' }),
-          createImageNode('image1'),
+          createImageNode('image1', { model: 'owner/image-model' }),
         ],
         edges
       );
@@ -1414,13 +1414,52 @@ describe('executeWorkflow: errors and continueOnError', () => {
 // =============================================================================
 
 describe('executeWorkflow: media node', () => {
+  const runWithReplicate = (media, callbacks = {}) => {
+    stubProvider(echoProvider);
+    return executeWorkflow({
+      nodes: [...media, createVideoNode('consumer', { model: 'owner/video-model' })],
+      edges: media.map((node) => edge(node.id, 'consumer')),
+      ...callbacks,
+    });
+  };
+
+  it('keeps an unconnected file local even when another node uses Replicate', async () => {
+    useSettingsStore.setState({ replicateApiKey: 'r8_test' });
+    routeInvoke({ read_file_as_base64: 'data:image/png;base64,FILEDATA' });
+    stubProvider(echoProvider);
+
+    const result = await executeWorkflow({
+      nodes: [createMediaNode('media1'), createImageNode('image1', { model: 'owner/image-model' })],
+      edges: [],
+    });
+
+    expect(result.success).toBe(true);
+    expect(invokeCalls('replicate_upload_file')).toEqual([]);
+    expect(result.nodeOutputs.media1.out.value).toBe('/tmp/image.png');
+  });
+
+  it('provides a local file to fal.ai without uploading it to Replicate', async () => {
+    useSettingsStore.setState({ replicateApiKey: 'r8_test' });
+    routeInvoke({ read_file_as_base64: 'data:image/png;base64,FILEDATA' });
+    stubProvider(echoProvider);
+
+    const result = await executeWorkflow({
+      nodes: [createMediaNode('media1'), createImageNode('image1')],
+      edges: [edge('media1', 'image1')],
+    });
+
+    expect(result.success).toBe(true);
+    expect(invokeCalls('replicate_upload_file')).toEqual([]);
+    expect(mockRunPrepared.mock.calls[0][0].input.image_url).toBe('data:image/png;base64,FILEDATA');
+  });
+
   it('uploads a local file to Replicate and reports the upload through onNodeDataPatch', async () => {
     useSettingsStore.setState({ replicateApiKey: 'r8_test' });
     routeInvoke({ replicate_upload_file: UPLOAD_RESPONSE });
     const onNodeDataPatch = vi.fn();
     const node = createMediaNode('media1', { mediaPath: '/local/path/photo.png' });
 
-    const result = await executeWorkflow({ nodes: [node], edges: [], onNodeDataPatch });
+    const result = await runWithReplicate([node], { onNodeDataPatch });
 
     expect(invokeCalls('replicate_upload_file')).toEqual([
       { filePath: '/local/path/photo.png', filename: 'photo.png', contentType: 'image/png' },
@@ -1444,13 +1483,12 @@ describe('executeWorkflow: media node', () => {
     useSettingsStore.setState({ replicateApiKey: 'r8_test' });
     routeInvoke({ replicate_upload_file: UPLOAD_RESPONSE });
 
-    await executeWorkflow({
-      nodes: [
-        createMediaNode('video1', { mediaType: 'video', mediaPath: '/clips/clip.mp4' }),
-        createMediaNode('audio1', { mediaType: 'audio', mediaPath: '/sounds/voice.wav' }),
-      ],
-      edges: [],
-    });
+    const result = await runWithReplicate([
+      createMediaNode('video1', { mediaType: 'video', mediaPath: '/clips/clip.mp4' }),
+      createMediaNode('audio1', { mediaType: 'audio', mediaPath: '/sounds/voice.wav' }),
+    ]);
+
+    expect(result.success).toBe(true);
 
     expect(invokeCalls('replicate_upload_file')).toEqual([
       { filePath: '/clips/clip.mp4', filename: 'clip.mp4', contentType: 'video/mp4' },
@@ -1492,7 +1530,7 @@ describe('executeWorkflow: media node', () => {
       uploadedMediaPath: '/local/path/old.png',
     });
 
-    const result = await executeWorkflow({ nodes: [node], edges: [], onNodeDataPatch });
+    const result = await runWithReplicate([node], { onNodeDataPatch });
 
     expect(invokeCalls('replicate_upload_file')).toHaveLength(1);
     expect(onNodeDataPatch).toHaveBeenCalledWith(
@@ -1516,7 +1554,7 @@ describe('executeWorkflow: media node', () => {
       uploadedMediaPath: '/local/path/photo.png',
     });
 
-    const result = await executeWorkflow({ nodes: [node], edges: [], onNodeDataPatch });
+    const result = await runWithReplicate([node], { onNodeDataPatch });
 
     expect(onNodeDataPatch).toHaveBeenCalledTimes(1);
     expect(result.nodeOutputs.media1.out.value).toBe('https://api.replicate.com/v1/files/file-123');
@@ -1638,12 +1676,12 @@ describe('executeWorkflow: media node', () => {
     const onNodeDataPatch = vi.fn();
     const onNodeError = vi.fn();
 
-    const result = await executeWorkflow({
-      nodes: [createMediaNode('media1', { mediaPath: '/local/path/photo.png' })],
-      edges: [],
-      onNodeDataPatch,
-      onNodeError,
-    });
+    const result = await runWithReplicate(
+      [createMediaNode('media1', { mediaPath: '/local/path/photo.png' })],
+      { onNodeDataPatch, onNodeError }
+    );
+
+    expect(invokeCalls('replicate_upload_file')).toHaveLength(1);
 
     expect(result.success).toBe(true);
     expect(onNodeError).not.toHaveBeenCalled();
@@ -3108,6 +3146,103 @@ describe('executeWorkflow: generation nodes with a list input', () => {
       });
     });
 
+    it('regenerates three selected shots out of twelve, including repeated prompts', async () => {
+      const shots = Array.from({ length: 12 }, (_, i) => (i < 2 ? 'twins' : 'scene ' + i));
+      const nodes = [
+        createListNode('list1', { items: shots.join('\n'), maxItems: 12 }),
+        createListImageNode('image1'),
+      ];
+      let n = 0;
+      stubProvider(() => ({ values: [String(++n)] }));
+      const stored = await runAndStore(nodes, listEdges);
+      mockRunPrepared.mockClear();
+      const result = await executeWorkflow({
+        nodes: stored,
+        edges: listEdges,
+        forceNodeIds: ['image1'],
+        selection: { nodeId: 'image1', indices: [1, 5, 11] },
+      });
+      expect(promptsSent()).toEqual(['twins', 'scene 5', 'scene 11']);
+      expect(result.nodeOutputs.image1.out.values).toEqual([
+        '1',
+        '13',
+        '3',
+        '4',
+        '5',
+        '14',
+        '7',
+        '8',
+        '9',
+        '10',
+        '11',
+        '15',
+      ]);
+    });
+
+    it('never expands a stale selection into a full run', async () => {
+      stubProvider(echoProvider);
+      const stored = await runAndStore(listNodes(), listEdges);
+      stored[0].data.items = 'different\ntwo\nthree';
+      mockRunPrepared.mockClear();
+      const result = await executeWorkflow({
+        nodes: stored,
+        edges: listEdges,
+        selection: { nodeId: 'image1', indices: [1] },
+      });
+      expect(result.success).toBe(false);
+      expect(mockRunPrepared).not.toHaveBeenCalled();
+    });
+
+    it('checks each expired result on disk and pays only for missing files', async () => {
+      stubProvider((request) => ({ values: ['https://replicate.delivery/' + promptOf(request)] }));
+      const stored = await runAndStore(listNodes(), listEdges);
+      stored[1].data.lastRunAt = 0;
+      mockRunPrepared.mockClear();
+      routeInvoke({ media_files_exist: () => [true, false, true] });
+      const result = await executeWorkflow({
+        nodes: stored,
+        edges: listEdges,
+        findCopies: async (urls) =>
+          Object.fromEntries(urls.map((url) => [url, '/dl/' + url.split('/').pop()])),
+      });
+      expect(result.success).toBe(true);
+      expect(promptsSent()).toEqual(['two']);
+    });
+
+    it('keeps a downstream cache hit and sends local bytes only for the changed shot', async () => {
+      const image = createImageNode('image1');
+      const video = createVideoNode('video1');
+      const edges = [edge('image1', 'video1')];
+      const url = 'https://replicate.delivery/frame.png';
+      stubProvider((request) => ({
+        values: [request.outputType === 'image' ? url : 'https://fal.media/video.mp4'],
+      }));
+      const stored = await runAndStore([image, video], edges);
+      stored[0].data.lastRunAt = 0;
+      const findCopies = async () => ({ [url]: '/out/frame.png' });
+      const bytes = 'data:image/png;base64,AAAA';
+      routeInvoke({ media_files_exist: [true], read_file_as_base64: bytes });
+      mockRunPrepared.mockClear();
+      await executeWorkflow({ nodes: stored, edges, findCopies });
+      expect(mockRunPrepared).not.toHaveBeenCalled();
+      expect(invokeCalls('read_file_as_base64')).toEqual([]);
+      stored[1].data.prompt = 'new shot';
+      const edited = await executeWorkflow({ nodes: stored, edges, findCopies });
+      expect(edited.success).toBe(true);
+      expect(promptsSent()).toEqual(['new shot']);
+      expect(Object.values(mockRunPrepared.mock.calls[0][0].input)).toContain(bytes);
+
+      mockRunPrepared.mockClear();
+      await executeWorkflow({
+        nodes: stored,
+        edges,
+        findCopies,
+        initialNodeOutputs: { image1: edited.nodeOutputs.image1 },
+      });
+      expect(promptsSent()).toEqual(['new shot']);
+      expect(Object.values(mockRunPrepared.mock.calls[0][0].input)).toContain(bytes);
+    });
+
     it('generates only the item that changed', async () => {
       stubProvider(echoProvider);
       const stored = await runAndStore(listNodes(), listEdges);
@@ -3718,10 +3853,10 @@ describe('executeWorkflow: local media tools', () => {
       expect(onNodeProgress).not.toHaveBeenCalled();
     });
 
-    it('reads the local file of a media node rather than its upload', async () => {
+    it('extracts a frame from a local clip without uploading it to Replicate', async () => {
       useSettingsStore.setState({ replicateApiKey: 'r8_test' });
       routeInvoke({
-        replicate_upload_file: UPLOAD_RESPONSE,
+        read_file_as_base64: 'data:video/mp4;base64,CLIP',
         media_extract_frame: { path: '/out/frame.png' },
       });
 
@@ -3730,6 +3865,7 @@ describe('executeWorkflow: local media tools', () => {
         edges: [edge('clip1', 'frame1')],
       });
 
+      expect(invokeCalls('replicate_upload_file')).toEqual([]);
       expect(invokeCalls('media_extract_frame')[0].request.input).toBe('/local/clip.mp4');
     });
 
@@ -4540,13 +4676,18 @@ describe('executeWorkflow: save-media with lists and local files', () => {
 
   it('copies the local file of a media node instead of downloading its upload', async () => {
     useSettingsStore.setState({ replicateApiKey: 'r8_test' });
-    routeInvoke({
-      replicate_upload_file: UPLOAD_RESPONSE,
-      download_and_save_file: '/exports/photo.png',
-    });
+    routeInvoke({ download_and_save_file: '/exports/photo.png' });
 
     await executeWorkflow({
-      nodes: [createMediaNode('media1', { mediaPath: '/local/photo.png' }), saveNode()],
+      nodes: [
+        createMediaNode('media1', {
+          mediaPath: '/local/photo.png',
+          replicateUrl: 'https://api.replicate.com/v1/files/earlier',
+          replicateExpiresAt: '2099-01-01T00:00:00Z',
+          uploadedMediaPath: '/local/photo.png',
+        }),
+        saveNode(),
+      ],
       edges: [edge('media1', 'save1')],
     });
 

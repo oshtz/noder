@@ -22,7 +22,7 @@ import { emit } from './eventBus';
 import { getEffectiveChipId } from './chips';
 import { getMediaPreview } from '../stores/useMediaPreviewStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
-import { getReusableValues, getStoredValues, isLikelyExpired } from '../engine/cache';
+import { getReusableValues, getStoredValues } from '../engine/cache';
 import { STOPPED_MESSAGE, getErrorMessage, isAbortError, normalizeError } from '../engine/errors';
 import { hashRequest } from '../engine/hash';
 import {
@@ -35,7 +35,9 @@ import {
   type NodeInputs,
 } from '../engine/prepare';
 import { runPreparedRequest } from '../engine/providers';
-import type { GenerationKind } from '../engine/types';
+import type { GenerationKind, PreparedRequest } from '../engine/types';
+import { RunPlanner, type RunPreview } from '../engine/runPreview';
+import { savedMedia } from '../engine/savedMedia';
 import {
   publishLocalFiles,
   type ConsumerNeeds,
@@ -53,6 +55,7 @@ import {
 } from '../engine/tools';
 import {
   clampListItems,
+  getListLimit,
   expandListInputs,
   getSelectedIndex,
   parseListText,
@@ -99,7 +102,14 @@ export type WorkflowProgress = {
 /** Why a node did not execute in this run. */
 export type NodeSkipReason = 'skipped' | 'cached' | 'reused' | 'stopped';
 
+interface PendingBatch {
+  id: string;
+  keys: string[];
+}
+
 export interface NodeCompleteMeta {
+  itemTimes?: number[];
+  request?: PreparedRequest;
   /** Hash of the provider request that produced the output. */
   requestKey?: string;
   /** For a list: the request hash of each item, in the order of the output values. */
@@ -114,6 +124,18 @@ export type ExecuteWorkflowOptions = {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   context?: ExecutionContext;
+  selection?: { nodeId: string; indices: number[]; retry?: boolean };
+  findCopies?: (urls: string[]) => Promise<Record<string, string>>;
+  batchStore?: {
+    load: (id: string, nodeId: string) => Promise<{ key: string; value: string; time: number }[]>;
+    save: (
+      node: WorkflowNode,
+      request: PreparedRequest,
+      value: string,
+      batchId: string,
+      itemKey: string
+    ) => Promise<void>;
+  };
   onNodeStart?: (node: WorkflowNode) => void;
   onNodeComplete?: (node: WorkflowNode, output: NodeOutputs, meta: NodeCompleteMeta) => void;
   onNodeError?: (node: WorkflowNode, error: Error) => void;
@@ -201,18 +223,19 @@ function buildGenerationOutput(
   };
 }
 
-/** Stored results of a list run, by the request hash of each item. */
-function getStoredItems(data: NodeData): Map<string, string> {
-  const items = new Map<string, string>();
-  const keys = data.outputItemKeys;
-  if (data.outputIsList !== true || !Array.isArray(keys)) return items;
-  const values = getStoredValues(data);
-  if (keys.length !== values.length) return items;
-  keys.forEach((key, index) => {
-    if (typeof key === 'string') items.set(key, values[index]);
+// Repeated prompts can yield different shots. Match by occurrence within
+// each request hash, so unrelated insertions and reorders still reuse work.
+function slotKeys(keys: string[]): string[] {
+  const seen = new Map<string, number>();
+  return keys.map((key) => {
+    const index = seen.get(key) ?? 0;
+    seen.set(key, index + 1);
+    return key + ':' + index;
   });
-  return items;
 }
+
+const STALE_SELECTION =
+  'The list or its inputs changed. Run the workflow to refresh the results before selecting shots.';
 
 /**
  * Items that finished in a list run which then failed on another item. They
@@ -268,7 +291,8 @@ const firstTextItem = (inputs: NodeInputs): NodeInputItem | undefined => {
 function executeListNode(
   node: WorkflowNode,
   inputs: NodeInputs,
-  onNodeDataPatch: (node: WorkflowNode, patch: Record<string, unknown>) => void
+  onNodeDataPatch: (node: WorkflowNode, patch: Record<string, unknown>) => void,
+  preview?: RunPlanner
 ): NodeOutputs {
   const data = node.data;
   const connected = firstTextItem(inputs);
@@ -277,6 +301,12 @@ function executeListNode(
   let items: string[];
   if (connected?.isList && Array.isArray(connected.values)) {
     items = connected.values.map(toInputString).filter(Boolean);
+  } else if (preview?.isPending(connected?.value)) {
+    const limit = getListLimit(data.maxItems);
+    preview.warnings.add(
+      `Generated text may produce up to ${limit} list items. Counts assume the full list.`
+    );
+    items = Array.from({ length: limit }, (_, i) => preview.placeholder(node, i));
   } else {
     const source = connected ? toInputString(connected.value) : toInputString(data.items);
     items = parseListText(source, mode);
@@ -315,7 +345,8 @@ async function executeElementNode(
   node: WorkflowNode,
   inputs: NodeInputs,
   needs: ConsumerNeeds,
-  onNodeDataPatch: (node: WorkflowNode, patch: Record<string, unknown>) => void
+  onNodeDataPatch: (node: WorkflowNode, patch: Record<string, unknown>) => void,
+  preview?: RunPlanner
 ): Promise<NodeOutputs> {
   const data = node.data;
   const name = toInputString(data.name).trim();
@@ -344,7 +375,21 @@ async function executeElementNode(
     const cache = (
       data.uploads && typeof data.uploads === 'object' ? data.uploads : {}
     ) as UploadCache;
-    const { files, uploads } = await publishLocalFiles(ownImages, 'image', needs, cache);
+    const { files, uploads } = await publishLocalFiles(
+      ownImages,
+      'image',
+      needs,
+      cache,
+      preview?.replicateUpload
+    );
+    if (preview) {
+      files.forEach((file) => {
+        if (file.localValue) {
+          preview.checkFile(file.localValue);
+          preview.remember(file.localValue, file.portableValue);
+        }
+      });
+    }
     if (uploads) onNodeDataPatch(node, { uploads });
     files.forEach((file) => {
       if (!file.value) return;
@@ -372,7 +417,8 @@ async function executeElementNode(
 async function executeMediaNode(
   node: WorkflowNode,
   onNodeDataPatch: (node: WorkflowNode, patch: Record<string, unknown>) => void,
-  needsPortableValue: boolean
+  needs: ConsumerNeeds,
+  preview?: RunPlanner
 ): Promise<NodeOutputs> {
   const data = node.data;
   const mediaType = data.mediaType || 'image';
@@ -382,6 +428,7 @@ async function executeMediaNode(
   let replicateUrl = isLocalFile ? data.replicateUrl || null : null;
 
   if (isLocalFile) {
+    preview?.checkFile(mediaPath);
     const cacheValid = await isCacheValid(
       {
         replicateUrl,
@@ -394,21 +441,24 @@ async function executeMediaNode(
 
     if (!cacheValid) {
       replicateUrl = null;
-      if (useSettingsStore.getState().replicateApiKey) {
-        try {
-          const upload = await uploadFileToReplicate(
-            mediaPath,
-            mediaType as 'image' | 'video' | 'audio'
-          );
-          replicateUrl = upload.url;
-          onNodeDataPatch(node, {
-            replicateFileId: upload.id,
-            replicateUrl: upload.url,
-            replicateExpiresAt: upload.expiresAt,
-            uploadedMediaPath: mediaPath,
-          });
-        } catch (error) {
-          logger.warn(`[Executor] Could not upload media for node ${node.id}:`, error);
+      if (needs.replicate && useSettingsStore.getState().replicateApiKey) {
+        if (preview) replicateUrl = preview.replicateUpload(mediaPath);
+        else {
+          try {
+            const upload = await uploadFileToReplicate(
+              mediaPath,
+              mediaType as 'image' | 'video' | 'audio'
+            );
+            replicateUrl = upload.url;
+            onNodeDataPatch(node, {
+              replicateFileId: upload.id,
+              replicateUrl: upload.url,
+              replicateExpiresAt: upload.expiresAt,
+              uploadedMediaPath: mediaPath,
+            });
+          } catch (error) {
+            logger.warn(`[Executor] Could not upload media for node ${node.id}:`, error);
+          }
         }
       }
     }
@@ -419,7 +469,7 @@ async function executeMediaNode(
     portableValue = mediaPath;
   } else if (getMediaPreview(node.id)) {
     portableValue = getMediaPreview(node.id) as string;
-  } else if (mediaPath && (!replicateUrl || needsPortableValue)) {
+  } else if (mediaPath && ((!preview && !replicateUrl) || needs.portable)) {
     try {
       portableValue = await invoke<string>('read_file_as_base64', { filePath: mediaPath });
     } catch (error) {
@@ -427,6 +477,7 @@ async function executeMediaNode(
     }
   }
 
+  if (isLocalFile) preview?.remember(mediaPath, portableValue);
   const handleTypeKey = mediaType.toUpperCase() as keyof typeof HANDLE_TYPES;
   const handleType = HANDLE_TYPES[handleTypeKey]?.type || HANDLE_TYPES.IMAGE.type;
 
@@ -443,14 +494,19 @@ async function executeMediaNode(
   };
 }
 
-async function executeSaveMediaNode(node: WorkflowNode, inputs: NodeInputs): Promise<NodeOutputs> {
+async function executeSaveMediaNode(
+  node: WorkflowNode,
+  inputs: NodeInputs,
+  localPath: (url: string) => string,
+  preview?: RunPlanner
+): Promise<NodeOutputs> {
   let sources: string[] = [];
 
   for (const inputData of Object.values(inputs)) {
     const item = (Array.isArray(inputData) ? inputData[0] : inputData) as NodeInputItem | undefined;
     if (item?.value) {
       // A list is saved whole; a file on this machine is copied rather than downloaded.
-      sources = readAllLocal(item);
+      sources = readAllLocal(item).map(localPath);
       break;
     }
   }
@@ -460,6 +516,15 @@ async function executeSaveMediaNode(node: WorkflowNode, inputs: NodeInputs): Pro
   }
   if (sources.length === 0) {
     throw new Error('No file URL to save. Connect a media output or enter a URL.');
+  }
+
+  if (preview) {
+    sources.forEach((source) => preview.checkFile(source));
+    preview.record(node, {
+      local: sources.length,
+      uncertain: sources.some((source) => preview.isPending(source)),
+    });
+    return { 'success-out': { type: 'text', value: preview.placeholder(node) } };
   }
 
   const filename = node.data.filename ? node.data.filename.trim() : null;
@@ -498,7 +563,9 @@ async function executePassiveNode(
   inputs: NodeInputs,
   onNodeDataPatch: (node: WorkflowNode, patch: Record<string, unknown>) => void,
   consumerNeeds: (node: WorkflowNode) => ConsumerNeeds,
-  isConsumed: (node: WorkflowNode) => boolean
+  localPath: (url: string) => string,
+  isConsumed: (node: WorkflowNode) => boolean,
+  preview?: RunPlanner
 ): Promise<NodeOutputs> {
   const data = node.data || {};
 
@@ -508,16 +575,17 @@ async function executePassiveNode(
       if (!toInputString(data.mediaPath).trim() && isConsumed(node)) {
         throw new Error('Media: choose a file. The nodes connected to it need one.');
       }
-      return executeMediaNode(node, onNodeDataPatch, consumerNeeds(node).portable);
+      if (preview && !isConsumed(node)) return {};
+      return executeMediaNode(node, onNodeDataPatch, consumerNeeds(node), preview);
 
     case 'save-media':
-      return executeSaveMediaNode(node, inputs);
+      return executeSaveMediaNode(node, inputs, localPath, preview);
 
     case 'list':
-      return executeListNode(node, inputs, onNodeDataPatch);
+      return executeListNode(node, inputs, onNodeDataPatch, preview);
 
     case 'element':
-      return executeElementNode(node, inputs, consumerNeeds(node), onNodeDataPatch);
+      return executeElementNode(node, inputs, consumerNeeds(node), onNodeDataPatch, preview);
 
     case 'display-text':
     case 'markdown':
@@ -662,8 +730,62 @@ type NodeRunResult =
 // Execute
 // =============================================================================
 
-export async function executeWorkflow(
-  options: ExecuteWorkflowOptions
+export type PreviewOptions = Pick<
+  ExecuteWorkflowOptions,
+  | 'nodes'
+  | 'edges'
+  | 'selection'
+  | 'findCopies'
+  | 'signal'
+  | 'initialNodeOutputs'
+  | 'skipNodeIds'
+  | 'forceNodeIds'
+  | 'reuseOutputs'
+  | 'reuseUnkeyedOutputs'
+> & { loadBatch?: NonNullable<ExecuteWorkflowOptions['batchStore']>['load'] };
+
+export async function previewWorkflow(
+  options: PreviewOptions,
+  title = 'Run preview'
+): Promise<RunPreview> {
+  const media = savedMedia(options.findCopies);
+  const preview = new RunPlanner(media.localPath);
+  const result = await traverseWorkflow(
+    {
+      nodes: options.nodes,
+      edges: options.edges,
+      selection: options.selection,
+      signal: options.signal,
+      initialNodeOutputs: options.initialNodeOutputs,
+      skipNodeIds: options.skipNodeIds,
+      forceNodeIds: options.forceNodeIds,
+      reuseOutputs: options.reuseOutputs,
+      reuseUnkeyedOutputs: options.reuseUnkeyedOutputs,
+      batchStore: options.loadBatch
+        ? {
+            load: options.loadBatch,
+            save: async () => {
+              throw new Error('Cannot save during preview.');
+            },
+          }
+        : undefined,
+      continueOnError: true,
+    },
+    media,
+    preview
+  );
+  if (result.error && !preview.errors.size) preview.errors.add(result.error);
+  return preview.finish(title);
+}
+
+export function executeWorkflow(options: ExecuteWorkflowOptions): Promise<ExecuteWorkflowResult> {
+  return traverseWorkflow(options, savedMedia(options.findCopies));
+}
+
+async function traverseWorkflow(
+  options: ExecuteWorkflowOptions,
+  media: ReturnType<typeof savedMedia>,
+  preview?: RunPlanner
 ): Promise<ExecuteWorkflowResult> {
   const {
     nodes,
@@ -687,6 +809,12 @@ export async function executeWorkflow(
     rerunWhenUnchanged = false,
   } = options;
 
+  const { selection, batchStore } = options;
+  const onMissingSchema = preview
+    ? (model: string) => {
+        preview.warnings.add(`Could not verify every input for ${model}. Using default fields.`);
+      }
+    : undefined;
   const startTime = Date.now();
   const workflowId = `workflow-${startTime}`;
   const nodeOutputs: Record<string, NodeOutputs> = { ...(initialNodeOutputs || {}) };
@@ -751,7 +879,11 @@ export async function executeWorkflow(
     // that may be reused is only marked once we know it has to run.
     if (!mayReuse) onNodeStart(node);
 
-    const prepared = await prepareNodeRequest(node as unknown as GenerationNode, inputs);
+    const prepared = await prepareNodeRequest(
+      node as unknown as GenerationNode,
+      inputs,
+      onMissingSchema
+    );
     const requestKey = hashRequest(prepared);
     const metadata = {
       model: node.data.model || prepared.model,
@@ -760,16 +892,34 @@ export async function executeWorkflow(
 
     if (mayReuse) {
       const reusable = getReusableValues(node.data, requestKey, {
-        allowUnkeyed: reuseUnkeyedOutputs,
+        allowUnkeyed: reuseUnkeyedOutputs && prepared.mode !== 'comfyui',
+        checkExpiry: false,
       });
-      if (reusable) {
+      const selectedIndex = getSelectedIndex(node.data, reusable?.length ?? 0);
+      const missing =
+        reusable &&
+        (await media.missing(
+          prepared.outputType,
+          [reusable[selectedIndex]],
+          [node.data.lastRunAt],
+          prepared.mode === 'comfyui'
+        ));
+      if (missing?.size) {
+        preview?.warnings.add(
+          prepared.mode === 'comfyui'
+            ? 'A missing ComfyUI image will be regenerated.'
+            : 'An expired result has no saved copy and will be regenerated.'
+        );
+      }
+      if (reusable && !missing.size) {
+        preview?.record(node, { cached: 1, modelRequest: prepared });
         return {
           // Downstream nodes get the result the user picked.
           output: buildGenerationOutput(
             node,
             reusable,
             { ...metadata, reused: true },
-            { selectedIndex: getSelectedIndex(node.data, reusable.length) }
+            { selectedIndex }
           ),
           meta: { requestKey },
           reused: true,
@@ -778,7 +928,16 @@ export async function executeWorkflow(
       onNodeStart(node);
     }
 
-    const result = await runPreparedRequest(prepared, {
+    if (selection) throw new Error(STALE_SELECTION);
+    if (preview) {
+      preview.record(node, { requests: [prepared] });
+      return {
+        output: buildGenerationOutput(node, [preview.placeholder(node)], metadata),
+        meta: {},
+        reused: false,
+      };
+    }
+    const result = await runPreparedRequest(await media.resolve(prepared), {
       signal,
       onPartialText:
         onNodePartial && prepared.outputType === 'text'
@@ -791,7 +950,7 @@ export async function executeWorkflow(
         ...metadata,
         ...(result.id ? { predictionId: result.id } : {}),
       }),
-      meta: { requestKey },
+      meta: batchStore ? { requestKey, request: prepared } : { requestKey },
       reused: false,
     };
   };
@@ -801,25 +960,44 @@ export async function executeWorkflow(
     node: WorkflowNode,
     itemInputs: NodeInputs[]
   ): Promise<RunnableResult> => {
-    const forced = forceNodeIdSet.has(node.id);
+    const selected = selection?.nodeId === node.id ? selection.indices : undefined;
     const total = itemInputs.length;
+    const pending = node.data.pendingBatch as PendingBatch | undefined;
+    const previous =
+      reuseOutputs && batchStore && typeof pending?.id === 'string' && Array.isArray(pending.keys)
+        ? pending
+        : undefined;
+    const forced = forceNodeIdSet.has(node.id) && !selected && !previous;
     const storedValues = getStoredValues(node.data);
-    const stored =
-      reuseOutputs && !forced && !isLikelyExpired(storedValues, node.data.lastRunAt)
-        ? getStoredItems(node.data)
-        : new Map<string, string>();
-    const salvaged = getSalvagedItems(node.id);
+    const storedKeys = node.data.outputItemKeys;
+    const stored = new Map<string, { value: string; time: number }>();
+    if (
+      reuseOutputs &&
+      !forced &&
+      node.data.outputIsList &&
+      Array.isArray(storedKeys) &&
+      storedKeys.length === storedValues.length
+    ) {
+      const times = node.data.outputTimes;
+      slotKeys(storedKeys).forEach((key, i) => {
+        stored.set(key, {
+          value: storedValues[i],
+          time: Number(Array.isArray(times) ? times[i] : node.data.lastRunAt) || 0,
+        });
+      });
+    }
     const mayReuse = stored.size > 0;
-
     if (!mayReuse) onNodeStart(node);
 
     // The first item fetches the model's schema; the others then find it cached.
     const generationNode = node as unknown as GenerationNode;
-    const firstRequest = await prepareNodeRequest(generationNode, itemInputs[0]);
+    const firstRequest = await prepareNodeRequest(generationNode, itemInputs[0], onMissingSchema);
     const prepared = [
       firstRequest,
       ...(await Promise.all(
-        itemInputs.slice(1).map((inputs) => prepareNodeRequest(generationNode, inputs))
+        itemInputs
+          .slice(1)
+          .map((inputs) => prepareNodeRequest(generationNode, inputs, onMissingSchema))
       )),
     ];
     const itemKeys = prepared.map((request) => hashRequest(request));
@@ -829,13 +1007,85 @@ export async function executeWorkflow(
       provider: firstRequest.provider,
     };
 
-    const results: (string | undefined)[] = itemKeys.map(
-      (key) => stored.get(key) ?? salvaged.get(key)
+    const slots = slotKeys(itemKeys);
+    if (
+      selected &&
+      (!selected.length ||
+        selected.some((i) => !Number.isInteger(i) || i < 0 || i >= total) ||
+        !Array.isArray(storedKeys) ||
+        storedKeys.length !== total ||
+        itemKeys.some((key, i) => key !== storedKeys[i]))
+    ) {
+      throw new Error(STALE_SELECTION);
+    }
+
+    // A failed forced run may still have the old results on the canvas.
+    // Only the slots it intended to replace should be missing on retry.
+    if (previous && batchStore) {
+      previous.keys.forEach((key) => stored.delete(key));
+      for (const item of await batchStore.load(previous.id, node.id)) stored.set(item.key, item);
+    }
+    const batchId = batchStore ? (previous?.id ?? crypto.randomUUID()) : node.id;
+    const salvaged = reuseOutputs ? getSalvagedItems(batchId) : new Map<string, string>();
+    const regenerate = selection?.retry && previous ? undefined : selected;
+    const results = slots.map((key, i) =>
+      regenerate?.includes(i) ? undefined : (stored.get(key)?.value ?? salvaged.get(key))
     );
-    const missing = results.flatMap((value, index) => (value === undefined ? [index] : []));
-    const reusedEverything = missing.length === 0 && itemKeys.every((key) => stored.has(key));
+    const times = slots.map((key) => stored.get(key)?.time ?? Date.now());
+    const unavailable = await media.missing(
+      firstRequest.outputType,
+      results.map((value) => value ?? ''),
+      times,
+      firstRequest.mode === 'comfyui'
+    );
+    const missing = results.flatMap((value, index) =>
+      !value || unavailable.has(value) ? [index] : []
+    );
+    if (selection && missing.some((i) => !selected?.includes(i))) {
+      throw new Error(
+        'Some unselected results are missing or have changed. Run the workflow to refresh them first.'
+      );
+    }
+    const reusedEverything =
+      missing.length === 0 && !previous && slots.every((key) => stored.has(key));
+
+    if (preview) {
+      if (unavailable.size) {
+        preview.warnings.add(
+          firstRequest.mode === 'comfyui'
+            ? 'Missing ComfyUI images will be regenerated.'
+            : 'Expired results without saved copies will be regenerated.'
+        );
+      }
+      preview.record(node, {
+        cached: total - missing.length,
+        requests: missing.map((i) => prepared[i]),
+        detail:
+          missing.length && missing.length < total
+            ? 'Generate items ' + missing.map((i) => i + 1).join(', ')
+            : undefined,
+        modelRequest: firstRequest,
+      });
+      missing.forEach((i) => {
+        results[i] = preview.placeholder(node, i);
+      });
+      return {
+        output: buildGenerationOutput(node, results as string[], metadata, { isList: true }),
+        meta: {},
+        reused: reusedEverything,
+      };
+    }
 
     if (reusedEverything) {
+      if (node.data.outputKey !== requestKey) {
+        onNodeDataPatch(node, {
+          output: results[0],
+          outputs: total > 1 ? results : undefined,
+          outputKey: requestKey,
+          outputItemKeys: itemKeys,
+          outputTimes: times,
+        });
+      }
       return {
         output: buildGenerationOutput(
           node,
@@ -852,6 +1102,10 @@ export async function executeWorkflow(
     let completed = total - missing.length;
     onNodeProgress(node, { completed, total });
 
+    if (batchStore && missing.length) {
+      const keys = [...new Set([...(previous?.keys ?? []), ...missing.map((i) => slots[i])])];
+      onNodeDataPatch(node, { pendingBatch: { id: batchId, keys } });
+    }
     const fresh = new Map<string, string>(salvaged);
     let failure: { index: number; error: unknown } | null = null;
 
@@ -861,11 +1115,13 @@ export async function executeWorkflow(
       () => failure === null && !isStopped(),
       async (index) => {
         try {
-          const result = await runPreparedRequest(prepared[index], { signal });
+          const result = await runPreparedRequest(await media.resolve(prepared[index]), { signal });
           const value = result.values[0];
           if (!value) throw new Error('The model returned no output.');
           results[index] = value;
-          fresh.set(itemKeys[index], value);
+          times[index] = Date.now();
+          fresh.set(slots[index], value);
+          await batchStore?.save(node, prepared[index], value, batchId, slots[index]);
           completed++;
           onNodeProgress(node, { completed, total });
         } catch (error) {
@@ -876,17 +1132,17 @@ export async function executeWorkflow(
 
     const failed = failure as { index: number; error: unknown } | null;
     if (failed || isStopped() || results.some((value) => value === undefined)) {
-      if (fresh.size > 0) salvagedItems.set(node.id, { at: Date.now(), values: fresh });
+      if (fresh.size > 0) salvagedItems.set(batchId, { at: Date.now(), values: fresh });
       if (!failed || isAbortError(failed.error) || isStopped()) {
         throw failed?.error ?? new DOMException(STOPPED_MESSAGE, 'AbortError');
       }
       throw new Error(`Item ${failed.index + 1} of ${total}: ${getErrorMessage(failed.error)}`);
     }
 
-    salvagedItems.delete(node.id);
+    salvagedItems.delete(batchId);
     return {
       output: buildGenerationOutput(node, results as string[], metadata, { isList: true }),
-      meta: { requestKey, itemKeys, isList: true },
+      meta: { requestKey, itemKeys, isList: true, ...(batchStore ? { itemTimes: times } : {}) },
       reused: false,
     };
   };
@@ -919,6 +1175,32 @@ export async function executeWorkflow(
       }
     }
     const reused = paths !== null;
+    if (preview) {
+      preview.record(
+        node,
+        reused
+          ? { cached: jobs.length }
+          : {
+              local: jobs.length,
+              uncertain: jobs.some((job) =>
+                Object.values(job.request)
+                  .flat()
+                  .some((value) => preview.isPending(value))
+              ),
+            }
+      );
+      if (!paths) {
+        const files = jobs.map((_, i) => {
+          const value = preview.placeholder(node, i);
+          preview.remember(
+            `Output of ${node.data.customTitle || node.data.title || node.id}${isList ? ' #' + (i + 1) : ''}`,
+            value
+          );
+          return { value, localValue: value };
+        });
+        return { output: buildToolOutput(definition.outputType, files, isList), meta, reused };
+      }
+    }
 
     if (!paths) {
       onNodeStart(node);
@@ -928,7 +1210,7 @@ export async function executeWorkflow(
       for (const [index, job] of jobs.entries()) {
         if (isStopped()) throw new DOMException(STOPPED_MESSAGE, 'AbortError');
         try {
-          paths.push(await runToolJob(job));
+          paths.push(await runToolJob(await media.resolve(job)));
         } catch (error) {
           const message = getErrorMessage(error);
           throw new Error(isList ? `Item ${index + 1} of ${jobs.length}: ${message}` : message);
@@ -944,12 +1226,33 @@ export async function executeWorkflow(
       paths,
       definition.outputType,
       consumerNeeds(node),
-      cache
+      cache,
+      preview?.replicateUpload
     );
+    if (preview) {
+      files.forEach((file) => {
+        if (file.localValue) preview.remember(file.localValue, file.portableValue);
+      });
+    }
     if (uploads) onNodeDataPatch(node, { uploads });
 
     return { output: buildToolOutput(definition.outputType, files, isList), meta, reused };
   };
+
+  // Hash downstream requests against the stable image path. Only publish the
+  // selected image (or list items) if an uncached provider needs the bytes.
+  function registerComfyImages(node: WorkflowNode, payload: NodeInputItem) {
+    if (node.type !== 'comfyui') return;
+    for (const path of payload.isList ? (payload.values ?? []) : [payload.value]) {
+      if (typeof path !== 'string') continue;
+      if (preview) {
+        preview.remember(
+          preview.isPending(path) ? 'New image from ' + (node.data.customTitle || node.id) : path,
+          path
+        );
+      } else media.registerImage(path);
+    }
+  }
 
   const runNode = async (node: WorkflowNode): Promise<NodeRunResult> => {
     if (isStopped()) {
@@ -962,12 +1265,35 @@ export async function executeWorkflow(
       return { nodeId: node.id, skipped: true };
     }
 
-    if (nodeOutputs[node.id]) {
-      onNodeSkip(node, 'cached');
-      return { nodeId: node.id, skipped: true, cached: true };
-    }
-
     try {
+      if (nodeOutputs[node.id]) {
+        // Retry starts a new executor with the last run's upstream payloads.
+        // Rebuild their local URL mappings before sending any new requests.
+        const payload = nodeOutputs[node.id][getOutputHandleId(node.type)] as NodeInputItem;
+        if (isGenerationNode(node) && typeof payload?.value === 'string') {
+          const values = payload.isList ? (payload.values as string[]) : [payload.value];
+          const times = Array.isArray(node.data.outputTimes)
+            ? node.data.outputTimes
+            : values.map(() => node.data.lastRunAt);
+          const missing = await media.missing(
+            getOutputDataType(node.type as GenerationKind),
+            values,
+            times,
+            node.type === 'comfyui'
+          );
+          if (missing.size) {
+            throw new Error('A saved input is missing. Refresh the workflow before retrying.');
+          }
+        }
+        if (payload) registerComfyImages(node, payload);
+        preview?.resumedFiles(node, payload);
+        if (preview && producesResults(node)) {
+          preview.record(node, { cached: payload?.isList ? (payload.values?.length ?? 1) : 1 });
+        }
+        onNodeSkip(node, 'cached');
+        return { nodeId: node.id, skipped: true, cached: true };
+      }
+
       const inputs = getNodeInputs(node, edges, nodes, nodeOutputs) as NodeInputs;
       logger.debug(`[Executor] Node ${node.id} (${node.type}) inputs:`, inputs);
 
@@ -977,12 +1303,19 @@ export async function executeWorkflow(
 
       if (isGenerationNode(node)) {
         ({ output, meta, reused } = await runGenerationNode(node, inputs));
+        registerComfyImages(node, output.out as NodeInputItem);
       } else if (isToolNode(node)) {
         ({ output, meta, reused } = await runToolNode(node, inputs));
       } else {
         onNodeStart(node);
-        output = await executePassiveNode(node, inputs, onNodeDataPatch, consumerNeeds, (source) =>
-          edges.some((edge) => edge.source === source.id && nodeById.has(edge.target))
+        output = await executePassiveNode(
+          node,
+          inputs,
+          onNodeDataPatch,
+          consumerNeeds,
+          media.localPath,
+          (source) => edges.some((edge) => edge.source === source.id && nodeById.has(edge.target)),
+          preview
         );
       }
 
@@ -1000,7 +1333,7 @@ export async function executeWorkflow(
         onNodeSkip(node, 'reused');
       } else {
         if (producesResults(node)) executedGenerationCount++;
-        dispatchNodeOutput(node.id, output, edges);
+        if (!preview) dispatchNodeOutput(node.id, output, edges);
         onNodeComplete(node, output, meta);
       }
 
@@ -1011,6 +1344,7 @@ export async function executeWorkflow(
         return { nodeId: node.id, skipped: true, stopped: true };
       }
       const nodeError = normalizeError(error);
+      preview?.error(node, nodeError);
       onNodeError(node, nodeError);
       return { nodeId: node.id, success: false, error: nodeError };
     }
@@ -1056,7 +1390,12 @@ export async function executeWorkflow(
           return finish({ success: false, stopped: true, error: STOPPED_MESSAGE });
         }
 
+        preview?.beginLayer(layer);
         const layerResults = await Promise.all(layer.map(runNode));
+        if (preview) {
+          const failed = layer.filter((_, i) => 'error' in layerResults[i]);
+          collectDependentNodeIds(failed, graph).forEach((id) => skipNodeIdSet.add(id));
+        }
 
         const layerErrors = layerResults
           .filter((r): r is { nodeId: string; success: false; error: Error } => 'error' in r)

@@ -651,6 +651,13 @@ export const createToolExecutor = ({
 
   // Phase 1: Read/Query Tools
 
+  // Imported workflows can contain private server paths, prompts and credentials.
+  function assistantData(node: WorkflowNode): NodeData {
+    const data = { ...node.data };
+    delete data.comfyGraph;
+    return data;
+  }
+
   const executeGetState = (args: ParsedArgs): GetStateResult => {
     const currentNodes = getNodes() || [];
     const currentEdges = getEdges() || [];
@@ -665,7 +672,7 @@ export const createToolExecutor = ({
         data: undefined as NodeData | undefined,
       };
       if (includeData) {
-        base.data = (node.data as NodeData) || {};
+        base.data = assistantData(node);
       }
       return base;
     });
@@ -728,7 +735,7 @@ export const createToolExecutor = ({
       type: targetNode.type as string,
       label: (targetNode.data as NodeData)?.title || (targetNode.type as string),
       position: targetNode.position as { x: number; y: number },
-      data: (targetNode.data as NodeData) || {},
+      data: assistantData(targetNode),
       handles: { inputs, outputs },
       connections: { incoming, outgoing },
     };
@@ -799,6 +806,9 @@ export const createToolExecutor = ({
 
     const dataUpdates =
       args.data && typeof args.data === 'object' ? (args.data as Record<string, unknown>) : {};
+    if ('comfyGraph' in dataUpdates) {
+      return { error: 'Import ComfyUI workflows directly on the canvas.' };
+    }
     const labelUpdate = typeof args.label === 'string' ? args.label : null;
 
     if (!Object.keys(dataUpdates).length && !labelUpdate) {

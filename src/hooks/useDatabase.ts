@@ -20,6 +20,7 @@ export interface UseDatabaseReturn {
   saveOutput: (output: db.OutputInput) => Promise<number | null | undefined>;
   getOutputs: (options?: db.GetOutputsOptions) => Promise<db.OutputRow[]>;
   getOutputById: (id: number) => Promise<db.OutputRow | null>;
+  setOutputPinned: typeof db.setOutputPinned;
   deleteOutput: (id: number) => Promise<void>;
   clearAllOutputs: () => Promise<void>;
   getOutputStats: () => Promise<db.OutputStatsRow[]>;
@@ -180,6 +181,7 @@ export const useDatabase = (): UseDatabaseReturn => {
     saveOutput,
     getOutputs,
     getOutputById,
+    setOutputPinned: db.setOutputPinned,
     deleteOutput,
     clearAllOutputs,
     getOutputStats,

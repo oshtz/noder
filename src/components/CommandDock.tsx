@@ -185,7 +185,7 @@ const CommandDock: React.FC<CommandDockProps> = ({
             onClick={(event) => void onRun(event.shiftKey ? { forceAll: true } : undefined)}
             disabled={total === 0}
             aria-label="Run workflow"
-            title="Run workflow. Unchanged nodes keep their output; Shift+click runs every node again."
+            title="Preview workflow. Shift+click to preview a full rerun."
           >
             <FaPlay aria-hidden="true" />
             <span>Run</span>

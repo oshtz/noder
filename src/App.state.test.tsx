@@ -8,6 +8,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, act, within } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
 import { ReactFlowProvider } from '@xyflow/react';
 
 vi.unmock('./utils/eventBus');
@@ -203,6 +204,66 @@ describe('App: node edits live in app state', () => {
     await waitFor(() => expect(promptOf(container, 'text-1').value).toBe(''));
   });
 
+  it('restores a saved prompt only after confirmation and saves the current edits first', async () => {
+    // React Flow measures the canvas zoom again when restored handles mount.
+    vi.stubGlobal(
+      'DOMMatrixReadOnly',
+      class {
+        m22 = 1;
+      }
+    );
+    const { container } = await renderApp();
+    const saved = JSON.parse(localStorage.getItem(LOCAL_WORKFLOW_KEY)!);
+    const name = 'Storyboard';
+    const workflow = (prompt: string) => ({
+      id: name,
+      name,
+      data: {
+        ...saved,
+        id: name,
+        name,
+        metadata: { ...saved.metadata, name },
+        nodes: saved.nodes.map((node: { data: object }) => ({
+          ...node,
+          data: { ...node.data, prompt },
+        })),
+      },
+    });
+    const writes: string[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'list_workflows') return [workflow('current')];
+      if (command === 'load_workflow') return workflow('current');
+      if (command === 'list_workflow_versions') {
+        return [{ versionId: 'v1', savedAt: Date.now(), nodeCount: 2, edgeCount: 0 }];
+      }
+      if (command === 'load_workflow_version') return workflow('earlier');
+      if (command === 'save_workflow') {
+        writes.push((args as { data: typeof saved }).data.nodes[0].data.prompt);
+      }
+    });
+    runtime.isDesktop = true;
+    const app = within(document.body);
+    try {
+      fireEvent.click(app.getByRole('button', { name: 'Open saved workflows' }));
+      fireEvent.click(await app.findByText(name));
+      await waitFor(() => expect(promptOf(container, 'text-1').value).toBe('current'));
+      fireEvent.change(promptOf(container, 'text-1'), { target: { value: 'unsaved' } });
+      fireEvent.click(app.getByRole('button', { name: 'Version history' }));
+      fireEvent.click(await app.findByRole('button', { name: /Restore version from/ }));
+      expect(writes).toEqual([]);
+      fireEvent.click(app.getByRole('button', { name: 'Confirm restore' }));
+      await waitFor(() =>
+        expect(app.queryByRole('dialog', { name: 'Version history' })).toBeNull()
+      );
+      expect(writes).toEqual(['unsaved', 'earlier']);
+      expect(promptOf(container, 'text-1').value).toBe('earlier');
+      await waitForDraft();
+      expect(storedNodeData('text-1')?.prompt).toBe('earlier');
+    } finally {
+      vi.mocked(invoke).mockReset();
+    }
+  });
+
   it('runs a node with the prompt that was typed and shows the result', async () => {
     useSettingsStore.setState({ openRouterApiKey: 'test-key' });
     const fetchMock = vi.fn(async () => streamingResponse(['Hello', ' from', ' the model']));
@@ -218,6 +279,11 @@ describe('App: node edits live in app state', () => {
       fireEvent.keyDown(promptOf(container, 'text-1'), { key: 'Tab', code: 'Tab' });
     });
 
+    const dialog = await within(container).findByRole('dialog', { name: 'Run node' });
+    expect(dialog).toHaveTextContent('1 generation');
+    expect(dialog).toHaveTextContent('OpenRouter');
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Run' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(String(url)).toContain('openrouter.ai');

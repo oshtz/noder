@@ -76,7 +76,7 @@ const ImageNode: React.FC<ImageNodeProps> = ({ id, data, selected = false }) => 
     definition,
     data
   );
-  const { isProcessing, error, handleGenerate } = useNodeRun(id, data);
+  const { isProcessing, error, handleGenerate, regenerateItems } = useNodeRun(id, data);
   const { hasChipsConnected, promptWithChips } = useChipPreview(id, formState.prompt);
   const connectedImagePreviews = useConnectedImages(id);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
@@ -145,7 +145,7 @@ const ImageNode: React.FC<ImageNodeProps> = ({ id, data, selected = false }) => 
           modelType="image"
           placeholder="Search for image models..."
         />
-        <OutputStrip results={results} kind="image" />
+        <OutputStrip results={results} onRegenerate={regenerateItems} kind="image" />
 
         <div
           style={{

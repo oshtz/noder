@@ -25,6 +25,7 @@ export interface AppSettings {
   anthropic_api_key?: string | null;
   gemini_api_key?: string | null;
   ollama_base_url?: string | null;
+  comfyui_base_url?: string | null;
   lm_studio_base_url?: string | null;
   default_save_location?: string | null;
   /** The ffmpeg executable or its folder; null = found automatically. */
@@ -57,6 +58,13 @@ export interface Workflow {
   name: string;
   id: string;
   data: WorkflowData;
+}
+
+export interface WorkflowVersion {
+  versionId: string;
+  savedAt: number;
+  nodeCount: number;
+  edgeCount: number;
 }
 
 /** Workflow node and edge data */
@@ -380,10 +388,19 @@ export interface ExtractAppZipArgs {
 
 /** Map of command names to their argument and return types */
 export interface TauriCommands {
+  comfyui_submit: { args: { server: string; prompt: Record<string, unknown> }; return: string };
+  comfyui_result: {
+    args: { server: string; promptId: string; outputId: string };
+    return: string[] | null;
+  };
+  comfyui_cancel: { args: { server: string; promptId: string }; return: void };
+
   // Workflow commands
   save_workflow: { args: SaveWorkflowArgs; return: void };
   list_workflows: { args: never; return: Workflow[] };
   load_workflow: { args: LoadWorkflowArgs; return: Workflow };
+  list_workflow_versions: { args: LoadWorkflowArgs; return: WorkflowVersion[] };
+  load_workflow_version: { args: LoadWorkflowArgs & { versionId: string }; return: Workflow };
   rename_workflow: { args: RenameWorkflowArgs; return: void };
   delete_workflow: { args: DeleteWorkflowArgs; return: void };
 

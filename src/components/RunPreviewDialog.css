@@ -1,0 +1,118 @@
+.run-preview {
+  width: min(560px, calc(100vw - 40px));
+  max-height: min(720px, calc(100vh - 64px));
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 0;
+  background: var(--node-bg);
+  color: var(--text-color);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.run-preview[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.run-preview::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.run-preview header {
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.run-preview h2 {
+  margin: 0 0 10px;
+  font-size: 18px;
+}
+
+.run-preview-counts,
+.run-preview footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.run-preview-counts b {
+  font-size: 17px;
+  margin-right: 3px;
+}
+
+.run-preview-body {
+  padding: 0 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.run-preview-body > * {
+  padding: 10px 0;
+}
+
+.run-preview-body > * + * {
+  border-top: 1px solid var(--border-color);
+}
+
+.run-preview-body section strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--primary-color);
+}
+
+.run-preview-body [role='alert'] strong {
+  color: color-mix(in srgb, #ef4444 70%, var(--text-color));
+}
+
+.run-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.run-preview-row > :last-child {
+  flex-shrink: 0;
+  max-width: 44%;
+  text-align: right;
+}
+
+.run-preview small,
+.run-preview footer {
+  color: color-mix(in srgb, var(--text-color) 28%, var(--text-secondary));
+  font-size: 12px;
+}
+
+.run-preview small {
+  display: block;
+}
+
+.run-preview footer {
+  padding: 14px 20px;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.run-preview footer > div {
+  margin-right: auto;
+}
+
+.run-preview footer b {
+  color: var(--text-color);
+}
+
+.run-preview footer .run-preview-confirm {
+  background: var(--text-color);
+  color: var(--node-bg);
+}
+
+.run-preview footer .run-preview-confirm:hover:enabled {
+  opacity: 0.86;
+}

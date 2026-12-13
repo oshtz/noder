@@ -13,6 +13,7 @@ import { useInspectorStore } from '../../stores/useInspectorStore';
 import { useMediaPreviewStore } from '../../stores/useMediaPreviewStore';
 import TextNode from './TextNode';
 import ImageNode from './ImageNode';
+import ComfyUINode, { createNode as createComfyNode } from './ComfyUINode';
 import VideoNode from './VideoNode';
 import AudioNode from './AudioNode';
 import UpscalerNode from './UpscalerNode';
@@ -1185,5 +1186,51 @@ describe('MediaToolNode', () => {
       ['in', 'target', 'video'],
       ['out', 'source', 'video'],
     ]);
+  });
+});
+
+describe('ComfyUI node', () => {
+  const graph = {
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: 'a quiet harbor' } },
+    '5': { class_type: 'KSampler', inputs: { seed: 42 } },
+    '8': { class_type: 'SaveImage', inputs: { images: ['7', 0] } },
+  };
+
+  function importJson(json: string) {
+    const file = new File([json], 'harbor.json', { type: 'application/json' });
+    Object.defineProperty(file, 'text', { value: async () => json });
+    fireEvent.change(screen.getByLabelText('ComfyUI API workflow'), { target: { files: [file] } });
+  }
+
+  it('imports one undoable workflow, maps its fields and only runs on request', async () => {
+    const { data } = createComfyNode({ id: 'c1' });
+    const { rerender } = render(wrap(<ComfyUINode id="c1" data={data} />));
+    importJson(JSON.stringify(graph));
+    await waitFor(() => expect(dataUpdates()).toHaveLength(1));
+    const { updates } = dataUpdates()[0]!;
+    expect(updates).toMatchObject({
+      model: 'harbor.json',
+      comfyGraph: graph,
+      promptField: expect.stringContaining('4'),
+      seedField: expect.stringContaining('5'),
+      outputId: '8',
+    });
+    expect(emit).not.toHaveBeenCalledWith('runNode', expect.anything());
+    rerender(wrap(<ComfyUINode id="c1" data={{ ...data, ...updates }} />));
+    fireEvent.change(screen.getByLabelText('Enter your prompt'), { target: { value: 'fog' } });
+    expect(dataUpdates()[1]?.updates).toEqual({ prompt: 'fog' });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit prompt' }));
+    expect(emit).toHaveBeenCalledWith('runNode', { nodeId: 'c1' });
+  });
+
+  it('retains the current workflow if a replacement is invalid', async () => {
+    const slot = document.createElement('div');
+    useInspectorStore.setState({ nodeId: 'c1', slot });
+    const data = frozen({ comfyGraph: graph, model: 'harbor.json', outputId: '8' });
+    render(wrap(<ComfyUINode id="c1" data={data} selected />));
+    importJson('{');
+    expect(await within(slot).findByRole('alert')).toHaveTextContent('Export (API)');
+    expect(slot).toHaveTextContent('harbor.json');
+    expect(dataUpdates()).toEqual([]);
   });
 });

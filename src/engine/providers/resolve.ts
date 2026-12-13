@@ -13,6 +13,7 @@ export const SUPPORTED_PROVIDERS: Record<GenerationKind, ProviderId[]> = {
   image: ['replicate', 'fal', 'openrouter'],
   video: ['replicate', 'fal'],
   audio: ['replicate', 'fal'],
+  comfyui: ['comfyui'],
   upscaler: ['replicate', 'fal'],
 };
 
@@ -25,6 +26,7 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   google: 'Google Gemini',
   ollama: 'Ollama',
   lmstudio: 'LM Studio',
+  comfyui: 'ComfyUI',
 };
 
 /** Model owners that are chat-model vendors on OpenRouter. */
@@ -81,6 +83,7 @@ export function resolveProvider({
   explicit,
   available = {},
 }: ResolveProviderArgs): ProviderId {
+  if (kind === 'comfyui') return 'comfyui';
   const owner = (model.split('/')[0] || '').toLowerCase();
 
   // A model id that names a local runtime or fal is unambiguous.

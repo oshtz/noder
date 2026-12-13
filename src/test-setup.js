@@ -15,6 +15,16 @@ afterEach(() => {
   cleanup();
 });
 
+// jsdom exposes <dialog> but lacks the native modal methods.
+if (global.HTMLDialogElement && !HTMLDialogElement.prototype.showModal) {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+}
+
 if (!global.ResizeObserver) {
   global.ResizeObserver = class ResizeObserver {
     observe() {}

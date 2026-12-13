@@ -3,6 +3,7 @@
 
 use tauri::{generate_context, generate_handler, Builder};
 
+mod comfyui;
 mod fal;
 mod file_commands;
 mod fs_utils;
@@ -25,11 +26,14 @@ fn main() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_sql::Builder::default().build())
         .manage(app_state)
+        .manage(comfyui::ComfyUi::default())
         .invoke_handler(generate_handler![
             // Workflows
             workflows::save_workflow,
             workflows::list_workflows,
             workflows::load_workflow,
+            workflows::list_workflow_versions,
+            workflows::load_workflow_version,
             workflows::rename_workflow,
             workflows::delete_workflow,
             // Settings
@@ -51,6 +55,10 @@ fn main() {
             fal::fal_result,
             fal::fal_cancel,
             fal::fal_model_schema,
+            // ComfyUI
+            comfyui::comfyui_submit,
+            comfyui::comfyui_result,
+            comfyui::comfyui_cancel,
             // Updates
             updates::fetch_github_release,
             updates::fetch_update_manifest,

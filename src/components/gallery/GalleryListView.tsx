@@ -6,6 +6,8 @@ import {
   FaSearchPlus,
   FaUndo,
   FaDownload,
+  FaThumbtack,
+  FaCodeBranch,
   FaTrash,
   FaMusic,
   FaPlay,
@@ -35,6 +37,9 @@ interface GalleryListViewProps {
   getDisplaySrc: (output: Output) => string;
   isInfoCollapsed: boolean;
   databaseInitialized: boolean;
+  onTogglePin?: (output: Output) => void;
+  pinPending: boolean;
+  onCreateVariation?: (output: Output) => void;
   onDeleteOutput: (id: string) => void;
 }
 
@@ -60,6 +65,9 @@ export const GalleryListView: React.FC<GalleryListViewProps> = ({
   getDisplaySrc,
   isInfoCollapsed,
   databaseInitialized,
+  onTogglePin,
+  pinPending,
+  onCreateVariation,
   onDeleteOutput,
 }) => {
   return (
@@ -217,6 +225,23 @@ export const GalleryListView: React.FC<GalleryListViewProps> = ({
             )}
           </div>
           <div className="info-actions">
+            {onTogglePin && Number(currentOutput.id) > 0 && (
+              <button
+                className="action-button pin-button"
+                aria-pressed={!!currentOutput.pinned}
+                disabled={pinPending}
+                onClick={() => onTogglePin(currentOutput)}
+              >
+                <FaThumbtack size={14} />
+                {currentOutput.pinned ? 'Unpin' : 'Pin'}
+              </button>
+            )}
+            {currentOutput.recipe && onCreateVariation && (
+              <button className="action-button" onClick={() => onCreateVariation(currentOutput)}>
+                <FaCodeBranch size={14} />
+                Create variation
+              </button>
+            )}
             <a
               href={getDisplaySrc(currentOutput)}
               download={`noder-${currentOutput.type}-${Date.now()}.${getFileExtension(currentOutput.type)}`}

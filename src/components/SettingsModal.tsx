@@ -163,6 +163,7 @@ export function SettingsModal({
     geminiApiKey,
     ollamaBaseUrl,
     lmStudioBaseUrl,
+    comfyuiBaseUrl,
     // General settings
     defaultSaveLocation,
     showTemplates,
@@ -194,6 +195,7 @@ export function SettingsModal({
     setGeminiApiKey,
     setOllamaBaseUrl,
     setLmStudioBaseUrl,
+    setComfyuiBaseUrl,
     setDefaultSaveLocation,
     ffmpegPath,
     setFfmpegPath,
@@ -246,6 +248,7 @@ export function SettingsModal({
     geminiApiKey,
     ollamaBaseUrl,
     lmStudioBaseUrl,
+    comfyuiBaseUrl,
   ].filter((value) => Boolean(value?.trim())).length;
   const hasConfiguredProvider = configuredProviderCount > 0;
   const hasDefaultSaveLocation = Boolean(defaultSaveLocation?.trim());
@@ -595,6 +598,27 @@ export function SettingsModal({
             placeholder="http://localhost:1234"
             className="settings-input"
           />
+        </div>
+
+        <div className="settings-field api-key-field">
+          <label className="settings-label" htmlFor="comfyui-base-url">
+            <span className="settings-label-icon">
+              <FaProjectDiagram />
+            </span>
+            ComfyUI Base URL
+          </label>
+          <input
+            id="comfyui-base-url"
+            type="url"
+            value={comfyuiBaseUrl || ''}
+            onChange={(e) => setComfyuiBaseUrl(e.target.value)}
+            placeholder="http://127.0.0.1:8188"
+            className="settings-input"
+            aria-describedby="comfyui-base-url-help"
+          />
+          <small id="comfyui-base-url-help" className="settings-help">
+            Enter a trusted server URL. Leave blank to disable ComfyUI.
+          </small>
         </div>
       </div>
     </div>

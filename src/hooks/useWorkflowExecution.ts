@@ -10,6 +10,7 @@ export interface NodeOutput {
 }
 
 export interface ExecutionState {
+  selection?: { nodeId: string; indices: number[] };
   nodeOutputs: Record<string, NodeOutput>;
   scopeNodeIds: string[];
   failedNodeIds: string[];

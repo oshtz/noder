@@ -96,6 +96,7 @@ const MENU_PADDING = 8;
 const allowedNodeTypes = [
   'text',
   'image',
+  'comfyui',
   'upscaler',
   'video',
   'audio',
@@ -118,6 +119,11 @@ const nodeGuideItems = [
     type: 'image',
     title: 'Image',
     description: 'Generate or edit still images from prompts and connected inputs.',
+  },
+  {
+    type: 'comfyui',
+    title: 'ComfyUI',
+    description: 'Generate images from an imported ComfyUI API workflow.',
   },
   {
     type: 'video',
@@ -190,6 +196,7 @@ const detectMediaType = (filename: string): string | null => {
 };
 
 const NODE_ICONS: Record<string, string> = {
+  comfyui: 'C',
   list: 'L',
   element: 'E',
   'extract-frame': 'F',

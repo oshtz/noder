@@ -107,12 +107,13 @@ const NodeInspectorPanel: React.FC<NodeInspectorPanelProps> = ({
       </div>
 
       <div className="inspector-body">
-        {(MODEL_NODE_TYPES.has(selectedNode.type || '') || !!selectedNode.data?.model) && (
-          <section className="inspector-section">
-            <p className="inspector-section-title">Model</p>
-            <div className="inspector-model">{String(model)}</div>
-          </section>
-        )}
+        {selectedNode.type !== 'comfyui' &&
+          (MODEL_NODE_TYPES.has(selectedNode.type || '') || !!selectedNode.data?.model) && (
+            <section className="inspector-section">
+              <p className="inspector-section-title">Model</p>
+              <div className="inspector-model">{String(model)}</div>
+            </section>
+          )}
 
         <section className="inspector-section inspector-settings-section">
           <p className="inspector-section-title">Settings</p>
