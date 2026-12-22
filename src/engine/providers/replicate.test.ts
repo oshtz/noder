@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { STOPPED_MESSAGE } from '../errors';
-import { DEFAULT_TIMEOUT_MS, pollDelayMs, runReplicatePrediction } from './replicate';
+import { DEFAULT_TIMEOUT_MS, pollDelayMs } from './remoteJob';
+import { runReplicatePrediction } from './replicate';
 
 const mockInvoke = vi.mocked(invoke);
 

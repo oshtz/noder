@@ -146,6 +146,25 @@ const isSameNodeData = (a: unknown, b: unknown): boolean => {
 };
 
 /**
+ * Deleting a media node also deletes its file from Replicate. When undo brings
+ * the node back, it has to upload the file again instead of using the old URL.
+ */
+const forgetDeletedUploads = (restored: Node[], current: Node[]): Node[] => {
+  const currentIds = new Set(current.map((node) => node.id));
+  return restored.map((node) => {
+    if (currentIds.has(node.id) || !node.data?.replicateFileId) return node;
+    const {
+      replicateFileId: _fileId,
+      replicateUrl: _url,
+      replicateExpiresAt: _expiresAt,
+      uploadedMediaPath: _path,
+      ...data
+    } = node.data;
+    return { ...node, data };
+  });
+};
+
+/**
  * Compress data if it exceeds the threshold
  */
 const maybeCompress = (data: string): { data: string; compressed: boolean } => {
@@ -244,9 +263,6 @@ export const useUndoRedo = ({
   // Store the last saved state to detect meaningful changes
   const lastSavedStateRef = useRef<HistorySnapshot | null>(null);
 
-  // Cache the last reconstructed state for efficient diff creation
-  const lastReconstructedRef = useRef<HistorySnapshot | null>(null);
-
   /**
    * Create a snapshot of the current state
    * Uses structuredClone for better performance and Immer's freeze for immutability
@@ -339,8 +355,7 @@ export const useUndoRedo = ({
       }
 
       // Create a diff from the previous state
-      const previousState =
-        lastReconstructedRef.current || reconstructSnapshot(existingSnapshots, index - 1);
+      const previousState = reconstructSnapshot(existingSnapshots, index - 1);
 
       if (!previousState) {
         // Fallback to full snapshot if we can't reconstruct
@@ -478,7 +493,6 @@ export const useUndoRedo = ({
         setFutureStates([]);
 
         lastSavedStateRef.current = snapshot;
-        lastReconstructedRef.current = snapshot;
       };
 
       if (immediate) {
@@ -518,11 +532,12 @@ export const useUndoRedo = ({
 
     // Apply previous state (sort nodes to ensure parents come before children)
     if (previousState) {
-      setNodes(sortNodesForReactFlow(previousState.nodes));
+      setNodes(sortNodesForReactFlow(forgetDeletedUploads(previousState.nodes, nodes)));
       setEdges(previousState.edges);
-      lastSavedStateRef.current = previousState;
-      lastReconstructedRef.current = previousState;
     }
+    // The state just restored is no longer in the history, so the next change
+    // has to record it again. Compare with what is on top of the stack now.
+    lastSavedStateRef.current = reconstructSnapshot(pastStates, pastStates.length - 2);
 
     profiler.end('undo');
 
@@ -538,6 +553,7 @@ export const useUndoRedo = ({
     return true;
   }, [
     pastStates,
+    nodes,
     createSnapshot,
     createStoredSnapshot,
     reconstructSnapshot,
@@ -568,11 +584,10 @@ export const useUndoRedo = ({
 
     // Apply next state (sort nodes to ensure parents come before children)
     if (nextState) {
-      setNodes(sortNodesForReactFlow(nextState.nodes));
+      setNodes(sortNodesForReactFlow(forgetDeletedUploads(nextState.nodes, nodes)));
       setEdges(nextState.edges);
-      lastSavedStateRef.current = nextState;
-      lastReconstructedRef.current = nextState;
     }
+    lastSavedStateRef.current = currentSnapshot;
 
     profiler.end('redo');
 
@@ -588,6 +603,7 @@ export const useUndoRedo = ({
     return true;
   }, [
     futureStates,
+    nodes,
     createSnapshot,
     createStoredSnapshot,
     reconstructSnapshot,
@@ -603,7 +619,6 @@ export const useUndoRedo = ({
     setPastStates([]);
     setFutureStates([]);
     lastSavedStateRef.current = null;
-    lastReconstructedRef.current = null;
   }, []);
 
   /**
@@ -617,8 +632,11 @@ export const useUndoRedo = ({
         return;
       }
 
+      // With Shift held (or Caps Lock on) the key is reported as a capital.
+      const key = event.key.toLowerCase();
+
       // Ctrl/Cmd + Z - Undo
-      if ((event.ctrlKey || event.metaKey) && event.key === 'z' && !event.shiftKey) {
+      if ((event.ctrlKey || event.metaKey) && key === 'z' && !event.shiftKey) {
         event.preventDefault();
         undo();
         return;
@@ -626,8 +644,8 @@ export const useUndoRedo = ({
 
       // Ctrl/Cmd + Shift + Z OR Ctrl/Cmd + Y - Redo
       if (
-        ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key === 'z') ||
-        ((event.ctrlKey || event.metaKey) && event.key === 'y')
+        ((event.ctrlKey || event.metaKey) && event.shiftKey && key === 'z') ||
+        ((event.ctrlKey || event.metaKey) && key === 'y')
       ) {
         event.preventDefault();
         redo();

@@ -85,6 +85,11 @@ export default function AppFeedback(): React.JSX.Element {
               <button className="app-dialog-secondary" onClick={() => resolveDialog(null)}>
                 {activeDialog.cancelLabel ?? 'Cancel'}
               </button>
+              {activeDialog.kind === 'choice' && (
+                <button className="app-dialog-secondary" onClick={() => resolveDialog('alternate')}>
+                  {activeDialog.alternateLabel}
+                </button>
+              )}
               <button
                 className={
                   activeDialog.kind === 'confirm' && activeDialog.tone === 'danger'
@@ -92,7 +97,7 @@ export default function AppFeedback(): React.JSX.Element {
                     : 'app-dialog-primary'
                 }
                 onClick={() => {
-                  if (activeDialog.kind === 'confirm') {
+                  if (activeDialog.kind !== 'prompt') {
                     resolveDialog(true);
                     return;
                   }

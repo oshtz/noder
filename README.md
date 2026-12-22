@@ -20,7 +20,7 @@
   <img src="https://img.shields.io/badge/license-MIT-purple" alt="License: MIT" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-orange" alt="Platform: Windows | macOS" />
   <img src="https://img.shields.io/badge/Tauri-2.x-blue" alt="Tauri 2.x" />
-  <img src="https://img.shields.io/badge/React-18-blue" alt="React 18" />
+  <img src="https://img.shields.io/badge/React-19-blue" alt="React 19" />
 </p>
 
 ---
@@ -31,7 +31,7 @@
 visual node canvas. You can connect text, image, video, audio, media, chip, upscaler,
 markdown, and display nodes, then run the graph locally with your own provider keys.
 
-The app is built with React 18, Vite, React Flow, Rust, and Tauri 2. Workflows,
+The app is built with React 19, Vite, React Flow, Rust, and Tauri 2. Workflows,
 settings, downloaded outputs, and credentials stay on your machine. API calls go only
 to the providers you configure.
 
@@ -80,6 +80,9 @@ to the providers you configure.
   credential store and migrate older plaintext settings when possible.
 - **Update and release hardening** - release assets include SHA-256 manifests, and the
   in-app updater verifies platform checksums before marking downloaded updates ready.
+  On macOS, and on Windows when the installed app is signed, an update must also be
+  signed by the same publisher. The previous version is restored if the new one cannot
+  be put in place.
 - **Cross-platform release builds** - CI publishes Windows zip/portable artifacts and
   macOS app/DMG artifacts. Windows signing is optional; macOS builds are signed and
   notarized when Apple credentials are configured.
@@ -201,6 +204,11 @@ interrupted batch. Shift+click on Run runs every node again. Stop cancels reques
 in flight. When a Replicate URL expires, noder checks the saved gallery file before
 regenerating the result.
 
+Replicate and fal.ai requests survive a bad connection: noder keeps checking until the
+time limit and waits when a provider limits the request rate. If contact is lost or the
+app closes while a request is running, run the node again within about 55 minutes with
+the same settings. It picks up the earlier request instead of paying for a new one.
+
 A node with a list connected runs once per item, three at a time, and keeps each
 item's result: changing one item only generates that item again, and items that
 finished before a failure are saved individually. Reopen the draft and press Run
@@ -281,6 +289,15 @@ On macOS, use `Cmd` instead of `Ctrl`.
 
 ---
 
+## Saving and undo
+
+Opening a workflow, template or workflow file saves the open workflow first. If the
+canvas was never saved, noder asks whether to save or discard it. Adding, pasting,
+duplicating, deleting and clearing can be undone. Undo stays within one workflow, so it
+starts empty after another one is opened.
+
+---
+
 ## Workflow version history
 
 Save a workflow with the disk button next to its title. Open **Version history**
@@ -290,8 +307,8 @@ do not create versions.
 
 Choose **Restore…** and **Confirm restore** to return to an earlier graph.
 noder saves the current canvas first, including unsaved edits. If it cannot
-save, the current canvas stays open. After restarting, open the named workflow
-from **Workflows** to access its history.
+save, the current canvas stays open. The open workflow is remembered, so its
+history is still there after a restart.
 
 Versions stay on this machine and follow the workflow when renamed. Deleting
 the workflow removes its versions. External media files are referenced by
@@ -391,7 +408,8 @@ Version alignment is enforced across:
 - `src-tauri/tauri.conf.json`
 
 Release checks include workflow smoke tests, release prerequisite tests, version
-alignment, artifact verification tests, frontend build, npm audit, and Rust `cargo check`.
+alignment, artifact verification tests, frontend build, npm audit, and the Rust tests on
+Windows and macOS.
 Published release assets can be verified with:
 
 ```bash

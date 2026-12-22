@@ -238,7 +238,7 @@ export function useMediaHandling({
           );
           logger.debug('[Global Drop] Node data updated');
         }, 50);
-      } catch (err) {
+      } catch {
         // Not gallery JSON data, ignore
       }
     };

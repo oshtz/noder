@@ -85,6 +85,18 @@ export interface PromptDialogOptions {
   required?: boolean;
 }
 
+export interface ChoiceDialogOptions {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  /** A second way forward, next to the main action and Cancel. */
+  alternateLabel: string;
+  cancelLabel?: string;
+}
+
+/** The main action, the alternate one, or null when cancelled. */
+export type DialogChoice = 'confirm' | 'alternate' | null;
+
 export type AppDialog =
   | (ConfirmDialogOptions & {
       id: string;
@@ -95,6 +107,11 @@ export type AppDialog =
       id: string;
       kind: 'prompt';
       resolve: (value: string | null) => void;
+    })
+  | (ChoiceDialogOptions & {
+      id: string;
+      kind: 'choice';
+      resolve: (value: DialogChoice) => void;
     });
 
 export interface UIActions {
@@ -138,6 +155,7 @@ export interface UIActions {
   dismissNotification: (id: string) => void;
   showConfirmDialog: (options: ConfirmDialogOptions) => Promise<boolean>;
   showPromptDialog: (options: PromptDialogOptions) => Promise<string | null>;
+  showChoiceDialog: (options: ChoiceDialogOptions) => Promise<DialogChoice>;
   resolveDialog: (value: boolean | string | null) => void;
 
   // Reset
@@ -263,12 +281,19 @@ export const useUIStore = create<UIStore>()(
           const id = `dialog-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
           set({ activeDialog: { ...options, id, kind: 'prompt', resolve } });
         }),
+      showChoiceDialog: (options) =>
+        new Promise<DialogChoice>((resolve) => {
+          const id = `dialog-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+          set({ activeDialog: { ...options, id, kind: 'choice', resolve } });
+        }),
       resolveDialog: (value) => {
         const dialog = get().activeDialog;
         if (!dialog) return;
 
         if (dialog.kind === 'confirm') {
           dialog.resolve(Boolean(value));
+        } else if (dialog.kind === 'choice') {
+          dialog.resolve(value === 'alternate' ? 'alternate' : value ? 'confirm' : null);
         } else {
           dialog.resolve(typeof value === 'string' ? value : null);
         }

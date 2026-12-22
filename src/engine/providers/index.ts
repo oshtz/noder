@@ -11,7 +11,8 @@ import type { PreparedRequest, ProviderId, ProviderResult, RunHooks } from '../t
 import { runComfyRequest } from './comfyui';
 import { runFalRequest } from './fal';
 import { openRouterChat } from './openrouter';
-import { DEFAULT_TIMEOUT_MS, runReplicatePrediction } from './replicate';
+import { DEFAULT_TIMEOUT_MS } from './remoteJob';
+import { runReplicatePrediction } from './replicate';
 import { PROVIDER_LABELS } from './resolve';
 
 /** Provider names as the Rust `llm_chat_completion` command knows them. */
@@ -105,4 +106,4 @@ export async function runPreparedRequest(
 }
 
 export { resolveProvider, toProviderModel, PROVIDER_LABELS } from './resolve';
-export { DEFAULT_TIMEOUT_MS } from './replicate';
+export { DEFAULT_TIMEOUT_MS } from './remoteJob';

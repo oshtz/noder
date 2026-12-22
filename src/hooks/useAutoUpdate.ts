@@ -20,6 +20,10 @@ export function useAutoUpdate({
 }: AutoUpdateConfig): void {
   const autoUpdateCheckRef = useRef<boolean>(false);
   const autoUpdatePromptRef = useRef<boolean>(false);
+  // These change while the update is on its way (the version loads, the download
+  // finishes). That must not end it, and installing needs the latest ones.
+  const actionsRef = useRef({ checkForUpdate, downloadUpdate, installUpdate });
+  actionsRef.current = { checkForUpdate, downloadUpdate, installUpdate };
 
   useEffect(() => {
     if (!updateSupported || autoUpdateCheckRef.current) return;
@@ -28,10 +32,10 @@ export function useAutoUpdate({
     let cancelled = false;
 
     const runAutoUpdate = async (): Promise<void> => {
-      const info = await checkForUpdate();
+      const info = await actionsRef.current.checkForUpdate();
       if (cancelled || !info) return;
 
-      const path = await downloadUpdate(info);
+      const path = await actionsRef.current.downloadUpdate(info);
       if (cancelled || !path || autoUpdatePromptRef.current) return;
 
       autoUpdatePromptRef.current = true;
@@ -41,7 +45,7 @@ export function useAutoUpdate({
         message: `Update ${version} is ready. Restart to apply it now?`,
         confirmLabel: 'Restart',
       });
-      if (shouldInstall) await installUpdate();
+      if (shouldInstall) await actionsRef.current.installUpdate();
     };
 
     runAutoUpdate();
@@ -49,5 +53,5 @@ export function useAutoUpdate({
     return () => {
       cancelled = true;
     };
-  }, [checkForUpdate, downloadUpdate, installUpdate, updateSupported]);
+  }, [updateSupported]);
 }

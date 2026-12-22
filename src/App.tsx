@@ -122,12 +122,24 @@ function App(): React.ReactElement {
   } = useInitialWorkflow();
 
   const takeSnapshotRef = useRef<((force?: boolean) => void) | null>(null);
+  const clearHistoryRef = useRef<(() => void) | null>(null);
+  const handleCanvasReplaced = useCallback(() => clearHistoryRef.current?.(), []);
 
   // Core state - initialize edges as empty to prevent "handle not found" errors
   // Edges will be set after ReactFlow and node handles are ready
   const [nodes, setNodes] = useState<Node[]>(initialNodes);
   const [edges, setEdges] = useState<Edge[]>([]);
   const pendingEdgesRef = useRef<Edge[]>(initialEdges);
+
+  // For features that edit the canvas on the user's behalf: each edit can be undone.
+  const editNodes = useCallback<typeof setNodes>((update) => {
+    takeSnapshotRef.current?.(true);
+    setNodes(update);
+  }, []);
+  const editEdges = useCallback<typeof setEdges>((update) => {
+    takeSnapshotRef.current?.(true);
+    setEdges(update);
+  }, []);
 
   // Settings
   const showAssistantPanel = useShowAssistantPanel();
@@ -215,7 +227,10 @@ function App(): React.ReactElement {
     saveWorkflow,
     restoreWorkflowVersion,
     loadWorkflow,
-    saveCurrentWorkflow,
+    saveOpenWorkflow,
+    releaseCanvas,
+    startDraft,
+    importWorkflow,
     exportWorkflow,
     appendWorkflowHistory,
   } = useWorkflowPersistence({
@@ -226,6 +241,7 @@ function App(): React.ReactElement {
     setValidationErrors: addMigrationErrors,
     reactFlowInstance,
     pendingEdgesRef,
+    onCanvasReplaced: handleCanvasReplaced,
     prepareEdges: (rawEdges, nodeList, migrationErrorsRef) => {
       const ref = { current: [] as ValidationError[] };
       const result = prepareEdges(rawEdges, nodeList, ref);
@@ -332,14 +348,14 @@ function App(): React.ReactElement {
     nodes,
     edges,
     setNodes,
-    setEdges,
+    setEdges: editEdges,
     setValidationErrors,
     edgeType,
     moveNodeOrder,
   });
 
   // Undo/redo hook
-  const { undo, redo, takeSnapshot, canUndo, canRedo } = useUndoRedo({
+  const { undo, redo, takeSnapshot, clearHistory, canUndo, canRedo } = useUndoRedo({
     nodes,
     edges,
     setNodes,
@@ -348,6 +364,7 @@ function App(): React.ReactElement {
   });
 
   takeSnapshotRef.current = takeSnapshot;
+  clearHistoryRef.current = clearHistory;
 
   // Every edit a node makes to its own data arrives here.
   useNodeDataUpdates({ setNodes, takeSnapshotRef });
@@ -455,8 +472,8 @@ function App(): React.ReactElement {
     edges,
     nodesRef,
     edgesRef,
-    setNodes,
-    setEdges,
+    setNodes: editNodes,
+    setEdges: editEdges,
     setValidationErrors,
     handleRemoveNode,
     runWorkflow,
@@ -465,14 +482,14 @@ function App(): React.ReactElement {
   });
 
   // Drag and drop hook
-  useDragAndDrop(setNodes, setEdges, handleRemoveNode, runWorkflow, reactFlowInstance);
+  useDragAndDrop(editNodes, importWorkflow, handleRemoveNode, reactFlowInstance);
 
   // Keyboard shortcuts hook
   useKeyboardShortcuts({
     nodes,
     edges,
-    setNodes,
-    setEdges,
+    setNodes: editNodes,
+    setEdges: editEdges,
     handleRemoveNode,
     reactFlowInstance,
     onGroupSelection: groupSelectedNodes,
@@ -522,6 +539,8 @@ function App(): React.ReactElement {
     setNodes,
     setEdges,
     loadWorkflow,
+    releaseCanvas,
+    startDraft,
     handleRemoveNode,
     reactFlowInstance,
     openNodeSelectorAt,
@@ -537,16 +556,15 @@ function App(): React.ReactElement {
 
   // Sidebar props hook
   const handleLoadWorkflow = useCallback(
-    async (workflow: Workflow): Promise<void> => {
-      await loadWorkflow(workflow, {
+    (workflow: Workflow): Promise<boolean> =>
+      loadWorkflow(workflow, {
         onBeforeLoad: () => {
           if (showWelcome) {
             setShowWelcome(false);
             setWelcomePinned(false);
           }
         },
-      });
-    },
+      }),
     [loadWorkflow, showWelcome]
   );
 
@@ -556,14 +574,14 @@ function App(): React.ReactElement {
   const requestTemplate = useCallback(
     (template: WorkflowTemplate): void => {
       if (template.inputs && template.inputs.length > 0) setPendingTemplate(template);
-      else loadTemplate(template);
+      else void loadTemplate(template);
     },
     [loadTemplate]
   );
   const submitTemplateInputs = useCallback(
     (template: WorkflowTemplate, values: TemplateInputValues): void => {
       setPendingTemplate(null);
-      loadTemplate(template, values);
+      void loadTemplate(template, values);
     },
     [loadTemplate]
   );
@@ -574,18 +592,18 @@ function App(): React.ReactElement {
     hasUnsavedChanges,
     workflowOutputs,
     workflowTemplates: workflowTemplatesState,
-    loadWorkflow,
-    saveCurrentWorkflow,
+    loadWorkflow: handleLoadWorkflow,
+    importWorkflow,
+    saveCurrentWorkflow: saveOpenWorkflow,
     saveWorkflow,
     exportWorkflow,
     handleLoadTemplate: requestTemplate,
-    handleLoadWorkflow,
     sidebarOpen,
     setSidebarOpen,
     setShowWelcome,
     setWelcomePinned,
-    setNodes,
-    setEdges,
+    setNodes: editNodes,
+    setEdges: editEdges,
     database,
     ...updateSystem,
   });
@@ -620,6 +638,7 @@ function App(): React.ReactElement {
           ...node.data,
           executionOrder: node.data?.executionOrder ?? index + 1,
           onRemove: (nodeId: string) => {
+            takeSnapshotRef.current?.(true);
             setNodes((curr) => curr.filter((n) => n.id !== nodeId));
             setEdges((eds) =>
               markEdgeGlows(eds.filter((e) => e.source !== nodeId && e.target !== nodeId))
@@ -803,9 +822,7 @@ function App(): React.ReactElement {
           key={activeWorkflow?.id}
           activeWorkflow={activeWorkflow}
           hasUnsavedChanges={hasUnsavedChanges}
-          onSave={
-            activeWorkflow ? saveCurrentWorkflow : isTauriRuntime() ? saveWorkflow : undefined
-          }
+          onSave={activeWorkflow ? saveOpenWorkflow : isTauriRuntime() ? saveWorkflow : undefined}
           onRestoreVersion={isTauriRuntime() && !isProcessing ? restoreVersion : undefined}
         />
       )}

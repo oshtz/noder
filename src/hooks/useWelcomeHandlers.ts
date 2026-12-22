@@ -20,7 +20,11 @@ export interface WelcomeHandlersConfig {
   setSidebarOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setNodes: React.Dispatch<React.SetStateAction<Node[]>>;
   setEdges: React.Dispatch<React.SetStateAction<Edge[]>>;
-  loadWorkflow: (workflow: Workflow, options?: { onBeforeLoad?: () => void }) => Promise<void>;
+  loadWorkflow: (workflow: Workflow, options?: { onBeforeLoad?: () => void }) => Promise<unknown>;
+  /** Saves or gives up what is on the canvas; false when it has to stay. */
+  releaseCanvas: () => Promise<boolean>;
+  /** Makes what is about to be shown a new document, separate from the open workflow. */
+  startDraft: (nodes: Node[], edges: Edge[]) => void;
   handleRemoveNode: (nodeId: string) => Promise<void>;
   reactFlowInstance: ReactFlowInstance | null;
   openNodeSelectorAt: (event?: React.MouseEvent<HTMLButtonElement>) => void;
@@ -31,7 +35,10 @@ export interface WelcomeHandlersResult {
   handleBuildWithAI: () => void;
   handleStartFromScratch: (event?: React.MouseEvent<HTMLButtonElement>) => void;
   handleLoadWorkflowFromWelcome: (workflow?: Workflow) => Promise<void>;
-  handleLoadTemplate: (template: WorkflowTemplate, inputValues?: TemplateInputValues) => void;
+  handleLoadTemplate: (
+    template: WorkflowTemplate,
+    inputValues?: TemplateInputValues
+  ) => Promise<void>;
 }
 
 export function useWelcomeHandlers({
@@ -42,6 +49,8 @@ export function useWelcomeHandlers({
   setNodes,
   setEdges,
   loadWorkflow,
+  releaseCanvas,
+  startDraft,
   handleRemoveNode,
   reactFlowInstance,
   openNodeSelectorAt,
@@ -50,6 +59,8 @@ export function useWelcomeHandlers({
 
   const handleCreateWorkflowFromWelcome = useCallback(
     async (requestedName?: string): Promise<void> => {
+      // Before the new file is created, so cancelling leaves nothing behind.
+      if (!(await releaseCanvas())) return;
       setShowWelcome(false);
       setWelcomePinned(false);
 
@@ -109,7 +120,7 @@ export function useWelcomeHandlers({
       await loadWorkflow(newWorkflow);
       reactFlowInstance?.setViewport({ x: 0, y: 0, zoom: 1 }, { duration: 500 });
     },
-    [loadWorkflow, reactFlowInstance, setShowWelcome, setWelcomePinned]
+    [loadWorkflow, releaseCanvas, reactFlowInstance, setShowWelcome, setWelcomePinned]
   );
 
   const handleBuildWithAI = useCallback((): void => {
@@ -161,7 +172,8 @@ export function useWelcomeHandlers({
   );
 
   const handleLoadTemplate = useCallback(
-    (template: WorkflowTemplate, inputValues?: TemplateInputValues): void => {
+    async (template: WorkflowTemplate, inputValues?: TemplateInputValues): Promise<void> => {
+      if (!(await releaseCanvas())) return;
       setShowWelcome(false);
       setWelcomePinned(false);
       setNodes([]);
@@ -172,6 +184,8 @@ export function useWelcomeHandlers({
         handleRemoveNode,
         inputValues
       );
+
+      startDraft(templateNodes as Node[], templateEdges as Edge[]);
 
       // Set nodes first, then update node internals and set edges
       setNodes(templateNodes as Node[]);
@@ -192,6 +206,8 @@ export function useWelcomeHandlers({
       });
     },
     [
+      releaseCanvas,
+      startDraft,
       handleRemoveNode,
       reactFlowInstance,
       setShowWelcome,

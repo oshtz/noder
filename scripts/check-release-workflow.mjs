@@ -19,6 +19,8 @@ const requiredSnippets = [
   'SHA256SUMS-windows.txt',
   'SHA256SUMS-macos.txt',
   'npm run test:release-artifacts',
+  'cargo test --locked',
+  'validate-macos',
   'npm run test:release-prereqs',
   'npm run test:release-version',
   'npm run check:release-version',

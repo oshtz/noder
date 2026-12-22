@@ -84,7 +84,44 @@ jobs:
         run: npm audit --audit-level=moderate
 
       - name: Check Tauri backend
-        run: cargo check
+        run: cargo check --locked
+        working-directory: src-tauri
+
+      - name: Test Tauri backend
+        run: cargo test --locked
+        working-directory: src-tauri
+
+  # The keychain, updater and media code differ per platform.
+  validate-macos:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The backend embeds the built frontend.
+      - name: Build frontend
+        run: npm run build
+
+      - name: Test Tauri backend
+        run: cargo test --locked
         working-directory: src-tauri
 
   build-windows:
@@ -386,7 +423,7 @@ jobs:
             SHA256SUMS-windows.txt
 
   build-macos:
-    needs: validate
+    needs: [validate, validate-macos]
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
     permissions:

@@ -3,9 +3,16 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import { abortableDelay, isAbortError, throwIfAborted } from '../errors';
+import { throwIfAborted } from '../errors';
 import { logger } from '../../utils/logger';
-import type { OutputDataType, RunHooks } from '../types';
+import type { OutputDataType, RemoteJob, RunHooks } from '../types';
+import {
+  DEFAULT_TIMEOUT_MS,
+  canPickUpLater,
+  pollUntilFinished,
+  resumeEarlier,
+  submitWithRetry,
+} from './remoteJob';
 
 interface Prediction {
   id: string;
@@ -14,22 +21,9 @@ interface Prediction {
   error?: string | null;
 }
 
+const LABEL = 'Replicate';
 const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'canceled']);
-
-/** How long each kind of generation may run before it is cancelled. */
-export const DEFAULT_TIMEOUT_MS: Record<OutputDataType, number> = {
-  text: 3 * 60_000,
-  image: 5 * 60_000,
-  audio: 6 * 60_000,
-  video: 15 * 60_000,
-};
-
-/** Poll quickly at first, then back off for long-running jobs. */
-export function pollDelayMs(elapsedMs: number): number {
-  if (elapsedMs < 10_000) return 1000;
-  if (elapsedMs < 60_000) return 2000;
-  return 3000;
-}
+const isFinished = (prediction: Prediction): boolean => TERMINAL_STATUSES.has(prediction.status);
 
 async function cancelQuietly(predictionId: string): Promise<void> {
   try {
@@ -50,36 +44,52 @@ export async function runReplicatePrediction(
   outputType: OutputDataType,
   hooks: RunHooks = {}
 ): Promise<ReplicateRunResult> {
-  const { signal } = hooks;
+  const { signal, resume, onJob } = hooks;
   const timeoutMs = hooks.timeoutMs ?? DEFAULT_TIMEOUT_MS[outputType];
 
   throwIfAborted(signal);
 
-  let current = await invoke<Prediction>('replicate_create_prediction', { model, input });
-  const predictionId = current.id;
-  const startedAt = Date.now();
-
-  try {
-    while (!TERMINAL_STATUSES.has(current.status)) {
-      const elapsedMs = Date.now() - startedAt;
-      if (elapsedMs >= timeoutMs) {
-        await cancelQuietly(predictionId);
-        throw new Error(`Prediction timed out after ${Math.round(timeoutMs / 1000)}s`);
-      }
-      await abortableDelay(pollDelayMs(elapsedMs), signal);
-      current = await invoke<Prediction>('replicate_get_prediction', { predictionId });
+  const waitFor = async (predictionId: string, initial?: Prediction): Promise<Prediction> => {
+    try {
+      const prediction = await pollUntilFinished<Prediction>({
+        label: LABEL,
+        initial,
+        check: () => invoke<Prediction>('replicate_get_prediction', { predictionId }),
+        isFinished,
+        cancel: () => cancelQuietly(predictionId),
+        timeoutMs,
+        timeoutMessage: `Prediction timed out after ${Math.round(timeoutMs / 1000)}s`,
+        signal,
+      });
+      onJob?.(null);
+      return prediction;
+    } catch (error) {
+      if (!canPickUpLater(error)) onJob?.(null);
+      throw error;
     }
-  } catch (error) {
-    // Stop paying for a prediction nobody is waiting for.
-    if (isAbortError(error)) await cancelQuietly(predictionId);
-    throw error;
+  };
+
+  if (resume?.provider === 'replicate') {
+    const earlier = await resumeEarlier(() => waitFor(resume.id));
+    // Without an output it failed, was cancelled, or its files are gone by now.
+    if (earlier?.status === 'succeeded' && earlier.output) {
+      return { id: resume.id, output: earlier.output };
+    }
   }
 
-  if (current.status === 'succeeded') {
-    return { id: predictionId, output: current.output };
+  const created = await submitWithRetry(
+    () => invoke<Prediction>('replicate_create_prediction', { model, input }),
+    signal
+  );
+  const job: RemoteJob = { provider: 'replicate', id: created.id, startedAt: Date.now() };
+  if (!isFinished(created)) onJob?.(job);
+  const prediction = await waitFor(created.id, created);
+
+  if (prediction.status === 'succeeded') {
+    return { id: created.id, output: prediction.output };
   }
-  if (current.status === 'canceled') {
+  if (prediction.status === 'canceled') {
     throw new Error('Prediction was canceled');
   }
-  throw new Error(current.error || 'Prediction failed');
+  throw new Error(prediction.error || 'Prediction failed');
 }

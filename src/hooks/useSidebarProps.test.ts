@@ -5,10 +5,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useSidebarProps, type SidebarPropsConfig } from './useSidebarProps';
-import { confirmAction } from '../utils/appFeedback';
+import { confirmAction, notifyError } from '../utils/appFeedback';
 
 vi.mock('../utils/appFeedback', () => ({
   confirmAction: vi.fn(),
+  notifyError: vi.fn(),
 }));
 
 // Mock the workflowSchema module
@@ -32,7 +33,7 @@ describe('useSidebarProps', () => {
     saveWorkflow: vi.fn().mockResolvedValue({}),
     exportWorkflow: vi.fn(),
     handleLoadTemplate: vi.fn(),
-    handleLoadWorkflow: vi.fn(),
+    importWorkflow: vi.fn().mockResolvedValue(true),
     sidebarOpen: false,
     setSidebarOpen: vi.fn(),
     setShowWelcome: vi.fn(),
@@ -205,7 +206,7 @@ describe('useSidebarProps', () => {
 
       expect(mockConfirmAction).toHaveBeenCalledWith({
         title: 'Clear Workflow',
-        message: 'This will remove the current canvas contents.',
+        message: 'This will remove everything on the canvas. You can undo it afterwards.',
         confirmLabel: 'Clear',
         tone: 'danger',
       });
@@ -552,14 +553,34 @@ describe('useSidebarProps', () => {
       expect(result.current.sidebarProps.onSaveWorkflow).toBe(saveWorkflow);
     });
 
-    it('should contain onLoadWorkflow mapped to handleLoadWorkflow', () => {
-      const handleLoadWorkflow = vi.fn();
-      const config = createDefaultConfig();
-      config.handleLoadWorkflow = handleLoadWorkflow;
-
+    const pickFile = async (config: ReturnType<typeof createDefaultConfig>, text: string) => {
       const { result } = renderHook(() => useSidebarProps(config));
+      const input = { files: [{ text: async () => text }], value: 'C:\\fakepath\\flow.json' };
+      await act(async () => {
+        result.current.sidebarProps.onLoadWorkflow({
+          target: input,
+        } as unknown as React.ChangeEvent<HTMLInputElement>);
+      });
+      return input;
+    };
 
-      expect(result.current.sidebarProps.onLoadWorkflow).toBe(handleLoadWorkflow);
+    it('imports the contents of the picked workflow file', async () => {
+      const config = createDefaultConfig();
+      const input = await pickFile(config, '{"nodes":[{"id":"a"}],"edges":[]}');
+
+      expect(config.importWorkflow).toHaveBeenCalledWith({ nodes: [{ id: 'a' }], edges: [] });
+      expect(config.setShowWelcome).toHaveBeenCalledWith(false);
+      // So that picking the same file again works.
+      expect(input.value).toBe('');
+    });
+
+    it('leaves the canvas alone when the picked file is not JSON', async () => {
+      const config = createDefaultConfig();
+      await pickFile(config, 'not json');
+
+      expect(notifyError).toHaveBeenCalledWith('This file is not a noder workflow.');
+      expect(config.importWorkflow).not.toHaveBeenCalled();
+      expect(config.setNodes).not.toHaveBeenCalled();
     });
 
     it('should contain onExportWorkflow mapped to exportWorkflow', () => {

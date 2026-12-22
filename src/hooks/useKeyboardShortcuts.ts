@@ -8,7 +8,7 @@ import { logger } from '../utils/logger';
 // ============================================================================
 
 interface ClipboardContent {
-  nodes: (Node & { _originalId?: string })[];
+  nodes: Node[];
   edges: Edge[];
 }
 
@@ -33,6 +33,58 @@ export interface UseKeyboardShortcutsReturn {
   pasteNodes: () => void;
   groupSelectedNodes?: () => void;
   ungroupSelectedNodes?: (groupId: string) => void;
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+/**
+ * Copies of nodes, with the edges among them. A copy inside a copied group
+ * belongs to the new group and keeps its place in it; everything else moves by
+ * `offset`.
+ */
+function cloneGraph(
+  sources: Node[],
+  sourceEdges: Edge[],
+  offset: number,
+  orderOffset: number
+): { nodes: Node[]; edges: Edge[] } {
+  const newIds = new Map(
+    sources.map((node) => [
+      node.id,
+      `${node.type}-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+    ])
+  );
+
+  const nodes = sources.map((node): Node => {
+    const parentId = node.parentId && newIds.get(node.parentId);
+    // Requests still running belong to the original.
+    const { pendingBatch: _batch, pendingJobs: _jobs, ...data } = node.data;
+    return {
+      ...node,
+      id: newIds.get(node.id) as string,
+      ...(parentId ? { parentId } : {}),
+      position: parentId
+        ? node.position
+        : { x: node.position.x + offset, y: node.position.y + offset },
+      selected: true,
+      data: {
+        ...data,
+        executionOrder: ((node.data?.executionOrder as number) || 0) + orderOffset,
+      },
+    };
+  });
+
+  const edges = sourceEdges.flatMap((edge): Edge[] => {
+    const source = newIds.get(edge.source);
+    const target = newIds.get(edge.target);
+    if (!source || !target) return [];
+    const id = `e${source}-${edge.sourceHandle}-${target}-${edge.targetHandle}`;
+    return [{ ...edge, id, source, target }];
+  });
+
+  return { nodes, edges };
 }
 
 // ============================================================================
@@ -82,144 +134,55 @@ export const useKeyboardShortcuts = ({
     });
   }, [getSelectedNodes, handleRemoveNode]);
 
+  /** The selected nodes, with everything inside a selected group. */
+  const getNodesToCopy = useCallback((): Node[] => {
+    const ids = new Set(getSelectedNodes().map((node) => node.id));
+    return nodes.filter((node) => ids.has(node.id) || (node.parentId && ids.has(node.parentId)));
+  }, [getSelectedNodes, nodes]);
+
+  /** Put copies on the canvas and select them instead of the originals. */
+  const addCopies = useCallback(
+    (sources: Node[], sourceEdges: Edge[], offset: number, orderOffset: number): void => {
+      const copies = cloneGraph(sources, sourceEdges, offset, orderOffset);
+      // Sort to ensure parent/group nodes come before children
+      setNodes((nds) =>
+        sortNodesForReactFlow([...nds.map((n) => ({ ...n, selected: false })), ...copies.nodes])
+      );
+      if (copies.edges.length > 0) setEdges((eds) => [...eds, ...copies.edges]);
+    },
+    [setNodes, setEdges]
+  );
+
   // Duplicate selected nodes
   const duplicateSelectedNodes = useCallback((): void => {
-    const selectedNodes = getSelectedNodes();
-    if (selectedNodes.length === 0) return;
-
-    const offset = 50; // Offset for duplicated nodes
-    const nodeIdMap = new Map<string, string>(); // Map old IDs to new IDs
-
-    // Create duplicated nodes
-    const duplicatedNodes: Node[] = selectedNodes.map((node) => {
-      const newId = `${node.type}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-      nodeIdMap.set(node.id, newId);
-
-      return {
-        ...node,
-        id: newId,
-        position: {
-          x: node.position.x + offset,
-          y: node.position.y + offset,
-        },
-        selected: true,
-        data: {
-          ...node.data,
-          executionOrder: ((node.data?.executionOrder as number) || 0) + selectedNodes.length,
-        },
-      };
-    });
-
-    // Find edges between selected nodes and duplicate them
-    const selectedNodeIds = new Set(selectedNodes.map((n) => n.id));
-    const edgesToDuplicate = edges.filter(
-      (edge) => selectedNodeIds.has(edge.source) && selectedNodeIds.has(edge.target)
-    );
-
-    const duplicatedEdges: Edge[] = edgesToDuplicate.map((edge) => ({
-      ...edge,
-      id: `e${nodeIdMap.get(edge.source)}-${edge.sourceHandle}-${nodeIdMap.get(edge.target)}-${edge.targetHandle}`,
-      source: nodeIdMap.get(edge.source) || edge.source,
-      target: nodeIdMap.get(edge.target) || edge.target,
-    }));
-
-    // Deselect original nodes, add duplicated nodes
-    // Sort to ensure parent/group nodes come before children
-    setNodes((nds) =>
-      sortNodesForReactFlow([...nds.map((n) => ({ ...n, selected: false })), ...duplicatedNodes])
-    );
-
-    if (duplicatedEdges.length > 0) {
-      setEdges((eds) => [...eds, ...duplicatedEdges]);
-    }
-  }, [getSelectedNodes, edges, setNodes, setEdges]);
+    const sources = getNodesToCopy();
+    if (sources.length === 0) return;
+    addCopies(sources, edges, 50, sources.length);
+  }, [getNodesToCopy, edges, addCopies]);
 
   // Copy selected nodes to clipboard
   const copySelectedNodes = useCallback((): void => {
-    const selectedNodes = getSelectedNodes();
-    if (selectedNodes.length === 0) return;
-
-    const selectedNodeIds = new Set(selectedNodes.map((n) => n.id));
-    const edgesToCopy = edges.filter(
-      (edge) => selectedNodeIds.has(edge.source) && selectedNodeIds.has(edge.target)
-    );
-
-    clipboardRef.current = {
-      nodes: selectedNodes.map((node) => ({
-        ...node,
-        // Store relative position from first node for paste offset
-        _originalId: node.id,
-      })),
-      edges: edgesToCopy,
-    };
-
-    logger.debug(
-      '[Shortcuts] Copied',
-      selectedNodes.length,
-      'nodes and',
-      edgesToCopy.length,
-      'edges'
-    );
-  }, [getSelectedNodes, edges]);
+    const sources = getNodesToCopy();
+    if (sources.length === 0) return;
+    const ids = new Set(sources.map((node) => node.id));
+    const copiedEdges = edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target));
+    clipboardRef.current = { nodes: sources, edges: copiedEdges };
+    logger.debug('[Shortcuts] Copied', sources.length, 'nodes and', copiedEdges.length, 'edges');
+  }, [getNodesToCopy, edges]);
 
   // Paste nodes from clipboard
   const pasteNodes = useCallback((): void => {
-    const { nodes: clipboardNodes, edges: clipboardEdges } = clipboardRef.current;
-    if (clipboardNodes.length === 0) return;
-
-    const offset = 100; // Offset for pasted nodes
-    const nodeIdMap = new Map<string, string>();
-
-    // Create new nodes with new IDs
-    const pastedNodes: Node[] = clipboardNodes.map((node) => {
-      const newId = `${node.type}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-      if (node._originalId) {
-        nodeIdMap.set(node._originalId, newId);
-      }
-
-      const { _originalId, ...nodeWithoutOriginalId } = node;
-
-      return {
-        ...nodeWithoutOriginalId,
-        id: newId,
-        position: {
-          x: node.position.x + offset,
-          y: node.position.y + offset,
-        },
-        selected: true,
-        data: {
-          ...node.data,
-          executionOrder: ((node.data?.executionOrder as number) || 0) + nodes.length,
-        },
-      };
-    });
-
-    // Create new edges with updated node references
-    const pastedEdges: Edge[] = clipboardEdges.map((edge) => ({
-      ...edge,
-      id: `e${nodeIdMap.get(edge.source) || edge.source}-${edge.sourceHandle}-${nodeIdMap.get(edge.target) || edge.target}-${edge.targetHandle}`,
-      source: nodeIdMap.get(edge.source) || edge.source,
-      target: nodeIdMap.get(edge.target) || edge.target,
-    }));
-
-    // Deselect existing nodes, add pasted nodes
-    // Sort to ensure parent/group nodes come before children
-    setNodes((nds) =>
-      sortNodesForReactFlow([...nds.map((n) => ({ ...n, selected: false })), ...pastedNodes])
-    );
-
-    if (pastedEdges.length > 0) {
-      setEdges((eds) => [...eds, ...pastedEdges]);
-    }
-
+    const clipboard = clipboardRef.current;
+    if (clipboard.nodes.length === 0) return;
+    addCopies(clipboard.nodes, clipboard.edges, 100, nodes.length);
     logger.debug(
       '[Shortcuts] Pasted',
-      pastedNodes.length,
+      clipboard.nodes.length,
       'nodes and',
-      pastedEdges.length,
+      clipboard.edges.length,
       'edges'
     );
-  }, [nodes, setNodes, setEdges]);
+  }, [nodes.length, addCopies]);
 
   // Handle keyboard events
   useEffect(() => {
