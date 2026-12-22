@@ -44,7 +44,7 @@ export interface NodeOperationsResult {
 
 export function useNodeOperations({
   nodes,
-  edges: _edges,
+  edges,
   setNodes,
   setEdges,
   selectedNodeId,
@@ -63,6 +63,7 @@ export function useNodeOperations({
   // Node removal handler
   const handleRemoveNode = useCallback(
     async (nodeId: string): Promise<void> => {
+      takeSnapshotRef.current?.(true);
       const nodeToRemove = nodes.find((n) => n.id === nodeId);
 
       if (nodeToRemove?.type === 'media' && typeof nodeToRemove.data.replicateFileId === 'string') {
@@ -104,7 +105,7 @@ export function useNodeOperations({
       );
       emit('deleteElements', { nodeId });
     },
-    [nodes, setNodes, setEdges]
+    [nodes, setNodes, setEdges, takeSnapshotRef]
   );
 
   // Node addition handler
@@ -160,6 +161,7 @@ export function useNodeOperations({
         },
       });
 
+      takeSnapshotRef.current?.(true);
       setNodes((nds) => nds.concat(newNode as Node));
       return nodeId;
     },
@@ -167,6 +169,7 @@ export function useNodeOperations({
       handleRemoveNode,
       nodes,
       setNodes,
+      takeSnapshotRef,
       showWelcome,
       setShowWelcome,
       setWelcomePinned,
@@ -181,6 +184,7 @@ export function useNodeOperations({
   // Move node order handler
   const moveNodeOrder = useCallback(
     (nodeId: string, direction: 'up' | 'down'): void => {
+      takeSnapshotRef.current?.(true);
       setNodes((nds) => {
         const sortedNodes = [...nds].sort(
           (a, b) => (Number(a.data.executionOrder) || 0) - (Number(b.data.executionOrder) || 0)
@@ -209,13 +213,17 @@ export function useNodeOperations({
         }));
       });
     },
-    [setNodes]
+    [setNodes, takeSnapshotRef]
   );
 
   // Handle nodes change
   const handleNodesChange = useCallback(
     (changes: NodeChange[]): void => {
-      const hasStructuralChange = changes.some((c) => c.type === 'add' || c.type === 'remove');
+      // React Flow also reports the removal of nodes the app has already
+      // removed itself. Recording those would add an undo step that does nothing.
+      const hasStructuralChange = changes.some(
+        (c) => c.type === 'add' || (c.type === 'remove' && nodes.some((n) => n.id === c.id))
+      );
 
       setNodes((nds) => {
         let updatedNodes = applyNodeChanges(changes, nds as Node[]) as Node[];
@@ -265,7 +273,7 @@ export function useNodeOperations({
 
       if (hasStructuralChange) takeSnapshotRef.current?.(true);
     },
-    [selectedNodeId, setSelectedNodeId, setNodes, takeSnapshotRef]
+    [nodes, selectedNodeId, setSelectedNodeId, setNodes, takeSnapshotRef]
   );
 
   // Handle edges change
@@ -278,7 +286,10 @@ export function useNodeOperations({
         if (change.type === 'remove') emit('deleteEdge', { edgeId: change.id });
       });
 
-      if (hasRemovals || hasAdditions) takeSnapshotRef.current?.(true);
+      const removesShownEdge = changes.some(
+        (c) => c.type === 'remove' && edges.some((edge) => edge.id === c.id)
+      );
+      if (removesShownEdge || hasAdditions) takeSnapshotRef.current?.(true);
 
       setEdges((eds) => {
         const updatedEdges = applyEdgeChanges(changes, eds as Edge[]) as Edge[];
@@ -288,7 +299,7 @@ export function useNodeOperations({
       emit('edgesChange', { changes });
       if (hasRemovals) emit('deleteElements', { changes });
     },
-    [setEdges, takeSnapshotRef]
+    [edges, setEdges, takeSnapshotRef]
   );
 
   // Node drag handlers

@@ -528,6 +528,7 @@ const NODE_ONLY_KEYS = new Set([
   'outputFiles',
   'outputTimes',
   'pendingBatch',
+  'pendingJobs',
   'selectedOutputIndex',
   'runProgress',
   'resolvedItems',

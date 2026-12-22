@@ -69,6 +69,12 @@ export type PreparedRequest =
       input: Record<string, unknown>;
     };
 
+/** A generation running on a provider's servers. */
+export type RemoteJob = { id: string; startedAt: number } & (
+  | { provider: 'replicate' }
+  | { provider: 'fal'; statusUrl: string; responseUrl: string; cancelUrl: string }
+);
+
 export interface RunHooks {
   /** Aborting cancels the in-flight provider request, not just the wait. */
   signal?: AbortSignal;
@@ -76,6 +82,10 @@ export interface RunHooks {
   onPartialText?: (text: string) => void;
   /** Overall time limit; defaults depend on the output type. */
   timeoutMs?: number;
+  /** An earlier, identical request to wait for instead of paying for a new one. */
+  resume?: RemoteJob;
+  /** Called with the job once it is submitted, and with null when it is over. */
+  onJob?: (job: RemoteJob | null) => void;
 }
 
 export interface ProviderResult {

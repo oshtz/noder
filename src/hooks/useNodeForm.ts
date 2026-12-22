@@ -27,6 +27,7 @@ const RUNTIME_KEYS = new Set([
   'outputFiles',
   'outputTimes',
   'pendingBatch',
+  'pendingJobs',
   'selectedOutputIndex',
   'runProgress',
   'resolvedItems',

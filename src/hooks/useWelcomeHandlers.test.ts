@@ -68,6 +68,8 @@ describe('useWelcomeHandlers', () => {
   let setNodes: ReturnType<typeof vi.fn>;
   let setEdges: ReturnType<typeof vi.fn>;
   let loadWorkflow: ReturnType<typeof vi.fn>;
+  let releaseCanvas: ReturnType<typeof vi.fn>;
+  let startDraft: ReturnType<typeof vi.fn>;
   let handleRemoveNode: ReturnType<typeof vi.fn>;
   let openNodeSelectorAt: ReturnType<typeof vi.fn>;
   let mockReactFlowInstance: {
@@ -94,7 +96,9 @@ describe('useWelcomeHandlers', () => {
     setSidebarOpen = vi.fn();
     setNodes = vi.fn();
     setEdges = vi.fn();
-    loadWorkflow = vi.fn().mockResolvedValue(undefined);
+    loadWorkflow = vi.fn().mockResolvedValue(true);
+    releaseCanvas = vi.fn().mockResolvedValue(true);
+    startDraft = vi.fn();
     handleRemoveNode = vi.fn().mockResolvedValue(undefined);
     openNodeSelectorAt = vi.fn();
     mockReactFlowInstance = {
@@ -110,6 +114,8 @@ describe('useWelcomeHandlers', () => {
       setNodes,
       setEdges,
       loadWorkflow,
+      releaseCanvas,
+      startDraft,
       handleRemoveNode,
       reactFlowInstance:
         mockReactFlowInstance as unknown as WelcomeHandlersConfig['reactFlowInstance'],
@@ -697,61 +703,61 @@ describe('useWelcomeHandlers', () => {
       ],
     };
 
-    it('should hide welcome screen', () => {
+    it('should hide welcome screen', async () => {
       const { result } = renderHook(() => useWelcomeHandlers(config));
 
-      act(() => {
-        result.current.handleLoadTemplate(mockTemplate);
+      await act(async () => {
+        await result.current.handleLoadTemplate(mockTemplate);
       });
 
       expect(setShowWelcome).toHaveBeenCalledWith(false);
     });
 
-    it('should unpin welcome', () => {
+    it('should unpin welcome', async () => {
       const { result } = renderHook(() => useWelcomeHandlers(config));
 
-      act(() => {
-        result.current.handleLoadTemplate(mockTemplate);
+      await act(async () => {
+        await result.current.handleLoadTemplate(mockTemplate);
       });
 
       expect(setWelcomePinned).toHaveBeenCalledWith(false);
     });
 
-    it('should clear existing nodes', () => {
+    it('should clear existing nodes', async () => {
       const { result } = renderHook(() => useWelcomeHandlers(config));
 
-      act(() => {
-        result.current.handleLoadTemplate(mockTemplate);
+      await act(async () => {
+        await result.current.handleLoadTemplate(mockTemplate);
       });
 
       expect(setNodes).toHaveBeenCalledWith([]);
     });
 
-    it('should clear existing edges', () => {
+    it('should clear existing edges', async () => {
       const { result } = renderHook(() => useWelcomeHandlers(config));
 
-      act(() => {
-        result.current.handleLoadTemplate(mockTemplate);
+      await act(async () => {
+        await result.current.handleLoadTemplate(mockTemplate);
       });
 
       expect(setEdges).toHaveBeenCalledWith([]);
     });
 
-    it('should call applyTemplate with template and handleRemoveNode', () => {
+    it('should call applyTemplate with template and handleRemoveNode', async () => {
       const { result } = renderHook(() => useWelcomeHandlers(config));
 
-      act(() => {
-        result.current.handleLoadTemplate(mockTemplate);
+      await act(async () => {
+        await result.current.handleLoadTemplate(mockTemplate);
       });
 
       expect(applyTemplate).toHaveBeenCalledWith(mockTemplate, handleRemoveNode, undefined);
     });
 
-    it('should set nodes from template', () => {
+    it('should set nodes from template', async () => {
       const { result } = renderHook(() => useWelcomeHandlers(config));
 
-      act(() => {
-        result.current.handleLoadTemplate(mockTemplate);
+      await act(async () => {
+        await result.current.handleLoadTemplate(mockTemplate);
       });
 
       // setNodes is called twice: once to clear, once to set template nodes
@@ -764,11 +770,11 @@ describe('useWelcomeHandlers', () => {
       );
     });
 
-    it('should set edges with glow markers', () => {
+    it('should set edges with glow markers', async () => {
       const { result } = renderHook(() => useWelcomeHandlers(config));
 
-      act(() => {
-        result.current.handleLoadTemplate(mockTemplate);
+      await act(async () => {
+        await result.current.handleLoadTemplate(mockTemplate);
       });
 
       expect(markEdgeGlows).toHaveBeenCalled();
@@ -776,17 +782,17 @@ describe('useWelcomeHandlers', () => {
       expect(setEdges).toHaveBeenCalledTimes(2);
     });
 
-    it('should call fitView on reactFlowInstance', () => {
+    it('should call fitView on reactFlowInstance', async () => {
       const { result } = renderHook(() => useWelcomeHandlers(config));
 
-      act(() => {
-        result.current.handleLoadTemplate(mockTemplate);
+      await act(async () => {
+        await result.current.handleLoadTemplate(mockTemplate);
       });
 
       expect(mockReactFlowInstance.fitView).toHaveBeenCalledWith({ padding: 0.2, duration: 800 });
     });
 
-    it('should handle template with no edges', () => {
+    it('should handle template with no edges', async () => {
       const templateNoEdges: WorkflowTemplate = {
         ...mockTemplate,
         edges: [],
@@ -794,14 +800,14 @@ describe('useWelcomeHandlers', () => {
 
       const { result } = renderHook(() => useWelcomeHandlers(config));
 
-      act(() => {
-        result.current.handleLoadTemplate(templateNoEdges);
+      await act(async () => {
+        await result.current.handleLoadTemplate(templateNoEdges);
       });
 
       expect(markEdgeGlows).toHaveBeenCalledWith([]);
     });
 
-    it('should handle template with no nodes', () => {
+    it('should handle template with no nodes', async () => {
       const templateNoNodes: WorkflowTemplate = {
         ...mockTemplate,
         nodes: [],
@@ -809,31 +815,31 @@ describe('useWelcomeHandlers', () => {
 
       const { result } = renderHook(() => useWelcomeHandlers(config));
 
-      act(() => {
-        result.current.handleLoadTemplate(templateNoNodes);
+      await act(async () => {
+        await result.current.handleLoadTemplate(templateNoNodes);
       });
 
       // Should still work without throwing
       expect(setNodes).toHaveBeenCalled();
     });
 
-    it('should handle null reactFlowInstance gracefully', () => {
+    it('should handle null reactFlowInstance gracefully', async () => {
       const configWithoutInstance = { ...config, reactFlowInstance: null };
       const { result } = renderHook(() => useWelcomeHandlers(configWithoutInstance));
 
-      act(() => {
-        result.current.handleLoadTemplate(mockTemplate);
+      await act(async () => {
+        await result.current.handleLoadTemplate(mockTemplate);
       });
 
       // Should not throw
       expect(mockReactFlowInstance.fitView).not.toHaveBeenCalled();
     });
 
-    it('should add onRemove callback to template nodes', () => {
+    it('should add onRemove callback to template nodes', async () => {
       const { result } = renderHook(() => useWelcomeHandlers(config));
 
-      act(() => {
-        result.current.handleLoadTemplate(mockTemplate);
+      await act(async () => {
+        await result.current.handleLoadTemplate(mockTemplate);
       });
 
       expect(applyTemplate).toHaveBeenCalledWith(mockTemplate, handleRemoveNode, undefined);

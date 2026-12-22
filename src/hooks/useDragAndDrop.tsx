@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { event } from '@tauri-apps/api';
 import { readTextFile } from '@tauri-apps/plugin-fs';
 import { invoke } from '@tauri-apps/api/core';
-import { Node, Edge, ReactFlowInstance } from '@xyflow/react';
+import { Node, ReactFlowInstance } from '@xyflow/react';
 import { NODE_TYPE as MEDIA_NODE_TYPE } from '../nodes/core/MediaNode';
 import { nodeCreators } from '../nodes';
 import { isTauriRuntime } from '../utils/runtime';
@@ -20,33 +20,9 @@ interface DragEvent {
   };
 }
 
-interface WorkflowData {
-  nodes: Array<{
-    id: string;
-    type: string;
-    position?: { x: number; y: number };
-    style?: React.CSSProperties;
-    className?: string;
-    dragHandle?: string;
-    data: {
-      savedContent?: string;
-      content?: string;
-      [key: string]: unknown;
-    };
-  }>;
-  edges: Edge[];
-}
-
 export interface UseDragAndDropReturn {
   isDragging: boolean;
   dragCounter: number;
-}
-
-// Extend window to include nodeId
-declare global {
-  interface Window {
-    nodeId?: number;
-  }
 }
 
 // ============================================================================
@@ -65,9 +41,8 @@ const isImageFile = (path: string): boolean => {
 
 export const useDragAndDrop = (
   setNodes: (nodes: Node[] | ((nodes: Node[]) => Node[])) => void,
-  setEdges: (edges: Edge[] | ((edges: Edge[]) => Edge[])) => void,
+  importWorkflow: (raw: unknown) => Promise<unknown>,
   handleRemoveNode: (nodeId: string) => void,
-  handleRunWorkflow: () => void,
   reactFlowInstance: ReactFlowInstance | null
 ): UseDragAndDropReturn => {
   const [isDragging, setIsDragging] = useState(false);
@@ -182,60 +157,13 @@ export const useDragAndDrop = (
             return;
           }
 
-          // Handle JSON workflow files (existing logic)
+          // Handle JSON workflow files
           try {
             const firstPath = paths[0];
             if (!firstPath) return;
 
             const content = await readTextFile(firstPath);
-            const workflow = JSON.parse(content) as WorkflowData;
-
-            // Update nodeId counter to prevent conflicts
-            const maxId = Math.max(...workflow.nodes.map((n) => parseInt(n.id)));
-            window.nodeId = maxId + 1;
-
-            // First parse and validate the workflow
-            const reconstructedNodes: Node[] = workflow.nodes
-              .map((node) => {
-                // Deep clone the node to avoid reference issues
-                const clonedNode = JSON.parse(JSON.stringify(node));
-
-                // Create node using registry defaults
-                const nodeCreator = nodeCreators[node.type];
-                if (!nodeCreator) return null;
-
-                const newNode = nodeCreator({
-                  id: clonedNode.id,
-                  handleRemoveNode,
-                  position: clonedNode.position || { x: 100, y: 100 },
-                  style: clonedNode.style,
-                  className: clonedNode.className,
-                  dragHandle: clonedNode.dragHandle,
-                });
-
-                // Preserve the saved content for display nodes
-                if (newNode && node.data.savedContent) {
-                  (newNode.data as { content?: string; savedContent?: string }).content =
-                    node.data.savedContent;
-                  (newNode.data as { savedContent?: string }).savedContent = node.data.savedContent;
-                }
-
-                return newNode as Node;
-              })
-              .filter((node): node is Node => node !== null);
-
-            setNodes(reconstructedNodes);
-            // Ensure edges have type: 'custom' for proper rendering
-            const processedEdges = workflow.edges.map((edge) => ({
-              ...edge,
-              type: 'custom',
-              animated: false,
-              data: {
-                ...edge.data,
-                isProcessing: false,
-              },
-            }));
-            setEdges(processedEdges);
+            await importWorkflow(JSON.parse(content));
           } catch (error) {
             logger.error('Error loading workflow:', error);
             notifyError('Error loading workflow file');
@@ -250,7 +178,7 @@ export const useDragAndDrop = (
         promise.then((unlisten) => unlisten());
       });
     };
-  }, [handleRemoveNode, handleRunWorkflow, setNodes, setEdges, reactFlowInstance]);
+  }, [handleRemoveNode, importWorkflow, setNodes, reactFlowInstance]);
 
   // Debug isDragging state
   useEffect(() => {

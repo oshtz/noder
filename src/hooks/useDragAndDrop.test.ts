@@ -104,9 +104,8 @@ const testIsImageFile = (path: string): boolean => {
 
 describe('useDragAndDrop', () => {
   let mockSetNodes: Mock;
-  let mockSetEdges: Mock;
+  let mockImportWorkflow: Mock;
   let mockHandleRemoveNode: Mock;
-  let mockHandleRunWorkflow: Mock;
   let mockReactFlowInstance: Partial<ReactFlowInstance>;
 
   beforeEach(() => {
@@ -114,9 +113,8 @@ describe('useDragAndDrop', () => {
     mockListeners.clear();
 
     mockSetNodes = vi.fn();
-    mockSetEdges = vi.fn();
+    mockImportWorkflow = vi.fn().mockResolvedValue(true);
     mockHandleRemoveNode = vi.fn();
-    mockHandleRunWorkflow = vi.fn();
     mockReactFlowInstance = createMockReactFlowInstance();
 
     // Set up mock implementations for node creators
@@ -167,13 +165,7 @@ describe('useDragAndDrop', () => {
 
   const renderHookWithDefaults = (reactFlowInstance: ReactFlowInstance | null = null) => {
     return renderHook(() =>
-      useDragAndDrop(
-        mockSetNodes,
-        mockSetEdges,
-        mockHandleRemoveNode,
-        mockHandleRunWorkflow,
-        reactFlowInstance
-      )
+      useDragAndDrop(mockSetNodes, mockImportWorkflow, mockHandleRemoveNode, reactFlowInstance)
     );
   };
 
@@ -756,14 +748,21 @@ describe('useDragAndDrop', () => {
       expect(readTextFile).toHaveBeenCalledWith('/path/to/workflow.json');
     });
 
-    it('should set nodes from loaded workflow', async () => {
+    it('opens the whole file, settings included, through the import path', async () => {
       const { readTextFile } = await import('@tauri-apps/plugin-fs');
-      vi.mocked(readTextFile).mockResolvedValueOnce(
-        JSON.stringify({
-          nodes: [{ id: '1', type: 'text', position: { x: 0, y: 0 }, data: {} }],
-          edges: [],
-        })
-      );
+      const workflow = {
+        nodes: [
+          {
+            id: 'text-1',
+            type: 'text',
+            position: { x: 0, y: 0 },
+            data: { prompt: 'a red fox', model: 'openai/gpt-4o-mini' },
+          },
+          { id: 'text-2', type: 'text', position: { x: 100, y: 0 }, data: {} },
+        ],
+        edges: [{ id: 'e1', source: 'text-1', target: 'text-2' }],
+      };
+      vi.mocked(readTextFile).mockResolvedValueOnce(JSON.stringify(workflow));
 
       renderHookWithDefaults(mockReactFlowInstance as ReactFlowInstance);
 
@@ -778,66 +777,9 @@ describe('useDragAndDrop', () => {
         });
       });
 
-      expect(mockSetNodes).toHaveBeenCalled();
-    });
-
-    it('should set edges from loaded workflow with custom type', async () => {
-      const { readTextFile } = await import('@tauri-apps/plugin-fs');
-      vi.mocked(readTextFile).mockResolvedValueOnce(
-        JSON.stringify({
-          nodes: [
-            { id: '1', type: 'text', position: { x: 0, y: 0 }, data: {} },
-            { id: '2', type: 'text', position: { x: 100, y: 0 }, data: {} },
-          ],
-          edges: [{ id: 'e1', source: '1', target: '2' }],
-        })
-      );
-
-      renderHookWithDefaults(mockReactFlowInstance as ReactFlowInstance);
-
-      await waitFor(() => {
-        expect(mockListeners.has('tauri://drag-drop')).toBe(true);
-      });
-
-      await act(async () => {
-        await simulateTauriEvent('tauri://drag-drop', {
-          paths: ['/path/to/workflow.json'],
-          position: { x: 100, y: 100 },
-        });
-      });
-
-      expect(mockSetEdges).toHaveBeenCalled();
-      const setEdgesCall = mockSetEdges.mock.calls[0][0];
-      expect(setEdgesCall[0].type).toBe('custom');
-      expect(setEdgesCall[0].animated).toBe(false);
-    });
-
-    it('should update window.nodeId based on max node id', async () => {
-      const { readTextFile } = await import('@tauri-apps/plugin-fs');
-      vi.mocked(readTextFile).mockResolvedValueOnce(
-        JSON.stringify({
-          nodes: [
-            { id: '5', type: 'text', position: { x: 0, y: 0 }, data: {} },
-            { id: '10', type: 'text', position: { x: 100, y: 0 }, data: {} },
-          ],
-          edges: [],
-        })
-      );
-
-      renderHookWithDefaults(mockReactFlowInstance as ReactFlowInstance);
-
-      await waitFor(() => {
-        expect(mockListeners.has('tauri://drag-drop')).toBe(true);
-      });
-
-      await act(async () => {
-        await simulateTauriEvent('tauri://drag-drop', {
-          paths: ['/path/to/workflow.json'],
-          position: { x: 100, y: 100 },
-        });
-      });
-
-      expect(window.nodeId).toBe(11);
+      expect(mockImportWorkflow).toHaveBeenCalledWith(workflow);
+      // Only the import decides whether the canvas may be replaced.
+      expect(mockSetNodes).not.toHaveBeenCalled();
     });
 
     it('should handle invalid JSON gracefully', async () => {
@@ -858,68 +800,6 @@ describe('useDragAndDrop', () => {
       });
 
       expect(notifyError).toHaveBeenCalledWith('Error loading workflow file');
-    });
-
-    it('should preserve savedContent for display nodes', async () => {
-      const { readTextFile } = await import('@tauri-apps/plugin-fs');
-      vi.mocked(readTextFile).mockResolvedValueOnce(
-        JSON.stringify({
-          nodes: [
-            {
-              id: '1',
-              type: 'text',
-              position: { x: 0, y: 0 },
-              data: { savedContent: 'preserved content' },
-            },
-          ],
-          edges: [],
-        })
-      );
-
-      renderHookWithDefaults(mockReactFlowInstance as ReactFlowInstance);
-
-      await waitFor(() => {
-        expect(mockListeners.has('tauri://drag-drop')).toBe(true);
-      });
-
-      await act(async () => {
-        await simulateTauriEvent('tauri://drag-drop', {
-          paths: ['/path/to/workflow.json'],
-          position: { x: 100, y: 100 },
-        });
-      });
-
-      // Verify setNodes was called with nodes containing preserved content
-      expect(mockSetNodes).toHaveBeenCalled();
-    });
-
-    it('should skip nodes with unknown types', async () => {
-      const { readTextFile } = await import('@tauri-apps/plugin-fs');
-      vi.mocked(readTextFile).mockResolvedValueOnce(
-        JSON.stringify({
-          nodes: [
-            { id: '1', type: 'unknownType', position: { x: 0, y: 0 }, data: {} },
-            { id: '2', type: 'text', position: { x: 100, y: 0 }, data: {} },
-          ],
-          edges: [],
-        })
-      );
-
-      renderHookWithDefaults(mockReactFlowInstance as ReactFlowInstance);
-
-      await waitFor(() => {
-        expect(mockListeners.has('tauri://drag-drop')).toBe(true);
-      });
-
-      await act(async () => {
-        await simulateTauriEvent('tauri://drag-drop', {
-          paths: ['/path/to/workflow.json'],
-          position: { x: 100, y: 100 },
-        });
-      });
-
-      // Should still call setNodes (with filtered nodes)
-      expect(mockSetNodes).toHaveBeenCalled();
     });
   });
 
@@ -1176,7 +1056,7 @@ describe('useDragAndDrop', () => {
       });
 
       expect(mockSetNodes).not.toHaveBeenCalled();
-      expect(mockSetEdges).not.toHaveBeenCalled();
+      expect(mockImportWorkflow).not.toHaveBeenCalled();
     });
 
     it('should handle mixed file types in single drop (images and JSON)', async () => {
@@ -1290,9 +1170,8 @@ describe('useDragAndDrop', () => {
         ({ handleRemoveNode }) =>
           useDragAndDrop(
             mockSetNodes,
-            mockSetEdges,
+            mockImportWorkflow,
             handleRemoveNode,
-            mockHandleRunWorkflow,
             mockReactFlowInstance as ReactFlowInstance
           ),
         { initialProps: { handleRemoveNode: mockHandleRemoveNode } }
@@ -1312,13 +1191,7 @@ describe('useDragAndDrop', () => {
       const { event } = await import('@tauri-apps/api');
       const { rerender } = renderHook(
         ({ reactFlowInstance }) =>
-          useDragAndDrop(
-            mockSetNodes,
-            mockSetEdges,
-            mockHandleRemoveNode,
-            mockHandleRunWorkflow,
-            reactFlowInstance
-          ),
+          useDragAndDrop(mockSetNodes, mockImportWorkflow, mockHandleRemoveNode, reactFlowInstance),
         { initialProps: { reactFlowInstance: null } }
       );
 

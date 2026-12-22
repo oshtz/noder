@@ -1,6 +1,8 @@
 import {
   useUIStore,
+  type ChoiceDialogOptions,
   type ConfirmDialogOptions,
+  type DialogChoice,
   type PromptDialogOptions,
 } from '../stores/useUIStore';
 
@@ -26,4 +28,8 @@ export function confirmAction(options: ConfirmDialogOptions): Promise<boolean> {
 
 export function promptForText(options: PromptDialogOptions): Promise<string | null> {
   return useUIStore.getState().showPromptDialog(options);
+}
+
+export function chooseAction(options: ChoiceDialogOptions): Promise<DialogChoice> {
+  return useUIStore.getState().showChoiceDialog(options);
 }

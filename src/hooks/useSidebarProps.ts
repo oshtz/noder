@@ -3,7 +3,8 @@ import type { Node, Edge } from '@xyflow/react';
 import { LOCAL_WORKFLOW_KEY } from '../utils/workflowSchema';
 import type { Workflow } from './useWorkflowPersistence';
 import type { WorkflowTemplate } from '../utils/workflowTemplates';
-import { confirmAction } from '../utils/appFeedback';
+import { confirmAction, notifyError } from '../utils/appFeedback';
+import { logger } from '../utils/logger';
 
 export interface UpdateState {
   supported: boolean;
@@ -29,12 +30,12 @@ export interface SidebarPropsConfig {
   workflowTemplates: WorkflowTemplate[];
 
   // Actions
-  loadWorkflow: (workflow: Workflow, options?: { onBeforeLoad?: () => void }) => Promise<void>;
+  loadWorkflow: (workflow: Workflow, options?: { onBeforeLoad?: () => void }) => Promise<unknown>;
+  importWorkflow: (raw: unknown) => Promise<boolean>;
   saveCurrentWorkflow: () => Promise<unknown>;
   saveWorkflow: () => Promise<unknown>;
   exportWorkflow: () => void;
   handleLoadTemplate: (template: WorkflowTemplate) => void;
-  handleLoadWorkflow: (workflow: Workflow) => Promise<void>;
 
   // UI state
   sidebarOpen: boolean;
@@ -64,7 +65,7 @@ export interface SidebarPropsConfig {
 
 export interface SidebarPropsResult {
   sidebarProps: {
-    onWorkflowLoad: (workflow: { id: string; name: string }) => void;
+    onWorkflowLoad: (workflow: { id: string; name: string }) => Promise<unknown>;
     activeWorkflow: { id: string; name: string } | null;
     hasUnsavedChanges: boolean;
     onSave: () => Promise<void>;
@@ -116,7 +117,7 @@ export function useSidebarProps({
   saveWorkflow,
   exportWorkflow,
   handleLoadTemplate,
-  handleLoadWorkflow,
+  importWorkflow,
   sidebarOpen,
   setSidebarOpen,
   setShowWelcome,
@@ -138,7 +139,7 @@ export function useSidebarProps({
   const handleClearWorkflow = useCallback(async () => {
     const shouldClear = await confirmAction({
       title: 'Clear Workflow',
-      message: 'This will remove the current canvas contents.',
+      message: 'This will remove everything on the canvas. You can undo it afterwards.',
       confirmLabel: 'Clear',
       tone: 'danger',
     });
@@ -150,6 +151,31 @@ export function useSidebarProps({
     localStorage.removeItem('noder-edges');
     localStorage.removeItem(LOCAL_WORKFLOW_KEY);
   }, [setNodes, setEdges]);
+
+  /** Settings > Load Workflow: a workflow file picked from disk. */
+  const handleImportFile = useCallback(
+    async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
+      const input = event.target;
+      const file = input.files?.[0];
+      if (!file) return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(await file.text());
+      } catch (error) {
+        logger.error('Failed to read workflow file:', error);
+        notifyError('This file is not a noder workflow.');
+        return;
+      } finally {
+        // Picking the same file again must fire another change event.
+        input.value = '';
+      }
+      if (await importWorkflow(raw)) {
+        setWelcomePinned(false);
+        setShowWelcome(false);
+      }
+    },
+    [importWorkflow, setShowWelcome, setWelcomePinned]
+  );
 
   const handleGoHome = useCallback(() => {
     setWelcomePinned(true);
@@ -192,7 +218,10 @@ export function useSidebarProps({
 
   const sidebarProps = useMemo(
     () => ({
-      onWorkflowLoad: loadWorkflow as unknown as (workflow: { id: string; name: string }) => void,
+      onWorkflowLoad: loadWorkflow as unknown as (workflow: {
+        id: string;
+        name: string;
+      }) => Promise<unknown>,
       activeWorkflow: activeWorkflow as unknown as { id: string; name: string } | null,
       hasUnsavedChanges,
       onSave: async () => {
@@ -229,9 +258,7 @@ export function useSidebarProps({
       updateState,
       updateActions,
       onSaveWorkflow: saveWorkflow,
-      onLoadWorkflow: handleLoadWorkflow as unknown as (
-        e: React.ChangeEvent<HTMLInputElement>
-      ) => void,
+      onLoadWorkflow: (event: React.ChangeEvent<HTMLInputElement>) => void handleImportFile(event),
       onExportWorkflow: exportWorkflow,
       onClearWorkflow: handleClearWorkflow,
       onGoHome: handleGoHome,
@@ -250,7 +277,7 @@ export function useSidebarProps({
       updateState,
       updateActions,
       saveWorkflow,
-      handleLoadWorkflow,
+      handleImportFile,
       exportWorkflow,
       handleClearWorkflow,
       handleGoHome,

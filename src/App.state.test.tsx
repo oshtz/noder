@@ -20,10 +20,13 @@ vi.mock('./utils/runtime', () => ({ isTauriRuntime: () => runtime.isDesktop }));
 vi.mock('@tauri-apps/api', () => ({
   event: { listen: vi.fn(async () => () => {}) },
 }));
+// The home screen's animated background needs WebGL.
+vi.mock('./components/FaultyTerminal', () => ({ default: () => null }));
 
 import App from './App';
 import { LOCAL_WORKFLOW_KEY, buildWorkflowDocument } from './utils/workflowSchema';
 import { useSettingsStore } from './stores/useSettingsStore';
+import { workflowTemplates } from './utils/workflowTemplates';
 
 const MODEL = 'openai/gpt-4o-mini';
 
@@ -103,6 +106,7 @@ const streamingResponse = (chunks: string[]): Response => {
   return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
 };
 
+// Finding buttons by role is slow in a fully rendered app; those tests get more time.
 describe('App: node edits live in app state', () => {
   beforeEach(() => {
     runtime.isDesktop = false;
@@ -246,6 +250,8 @@ describe('App: node edits live in app state', () => {
     try {
       fireEvent.click(app.getByRole('button', { name: 'Open saved workflows' }));
       fireEvent.click(await app.findByText(name));
+      // The seeded canvas was never saved.
+      fireEvent.click(await app.findByRole('button', { name: 'Discard' }));
       await waitFor(() => expect(promptOf(container, 'text-1').value).toBe('current'));
       fireEvent.change(promptOf(container, 'text-1'), { target: { value: 'unsaved' } });
       fireEvent.click(app.getByRole('button', { name: 'Version history' }));
@@ -262,7 +268,42 @@ describe('App: node edits live in app state', () => {
     } finally {
       vi.mocked(invoke).mockReset();
     }
-  });
+  }, 20_000);
+
+  it('asks before a template replaces an unsaved canvas, but not between untouched templates', async () => {
+    // React Flow measures the canvas zoom again when new handles mount.
+    vi.stubGlobal(
+      'DOMMatrixReadOnly',
+      class {
+        m22 = 1;
+      }
+    );
+    const { container } = await renderApp();
+    const app = within(document.body);
+    const nodeIds = () =>
+      Array.from(container.querySelectorAll('.react-flow__node')).map((el) =>
+        el.getAttribute('data-id')
+      );
+    const templates = workflowTemplates.filter((template) => !template.inputs?.length).slice(0, 2);
+    const pickTemplate = async (template: (typeof templates)[number]) => {
+      fireEvent.click(app.getByRole('button', { name: 'Go to home screen' }));
+      fireEvent.click(await app.findByText(template.name));
+    };
+
+    await pickTemplate(templates[0]);
+    fireEvent.click(await app.findByRole('button', { name: 'Cancel' }));
+    expect(nodeIds()).toEqual(['text-1', 'text-2']);
+
+    fireEvent.click(await app.findByText(templates[0].name));
+    fireEvent.click(await app.findByRole('button', { name: 'Discard' }));
+    await waitFor(() => expect(nodeIds()).toHaveLength(templates[0].nodes.length));
+    await waitForDraft();
+
+    const before = nodeIds();
+    await pickTemplate(templates[1]);
+    await waitFor(() => expect(nodeIds()).not.toEqual(before));
+    expect(app.queryByText('Unsaved Canvas')).toBeNull();
+  }, 20_000);
 
   it('runs a node with the prompt that was typed and shows the result', async () => {
     useSettingsStore.setState({ openRouterApiKey: 'test-key' });

@@ -55,6 +55,24 @@ describe('useAutoUpdate', () => {
       });
     });
 
+    it('carries on when the version loads meanwhile, and installs with the latest action', async () => {
+      let finishCheck: (info: unknown) => void = () => {};
+      mockCheckForUpdate.mockReturnValue(new Promise((resolve) => (finishCheck = resolve)));
+      mockDownloadUpdate.mockResolvedValue('/path/to/update');
+      mockConfirmAction.mockResolvedValue(true);
+      const { rerender } = renderHook((props: AutoUpdateConfig) => useAutoUpdate(props), {
+        initialProps: createConfig(),
+      });
+
+      // The app passes new functions once it knows its version and the path.
+      const installLatest = vi.fn();
+      rerender(createConfig({ checkForUpdate: vi.fn(), installUpdate: installLatest }));
+      finishCheck({ version: '9.9.9' });
+
+      await waitFor(() => expect(installLatest).toHaveBeenCalledTimes(1));
+      expect(mockInstallUpdate).not.toHaveBeenCalled();
+    });
+
     it('should not check for updates twice', async () => {
       mockCheckForUpdate.mockResolvedValue(null);
 

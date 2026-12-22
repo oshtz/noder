@@ -35,7 +35,8 @@ import {
   type NodeInputs,
 } from '../engine/prepare';
 import { runPreparedRequest } from '../engine/providers';
-import type { GenerationKind, PreparedRequest } from '../engine/types';
+import { readPendingJobs, settleJob } from '../engine/providers/remoteJob';
+import type { GenerationKind, PreparedRequest, RemoteJob, RunHooks } from '../engine/types';
 import { RunPlanner, type RunPreview } from '../engine/runPreview';
 import { savedMedia } from '../engine/savedMedia';
 import {
@@ -233,6 +234,8 @@ function slotKeys(keys: string[]): string[] {
     return key + ':' + index;
   });
 }
+
+const PICKS_UP_EARLIER = 'Continues a request that was already sent';
 
 const STALE_SELECTION =
   'The list or its inputs changed. Run the workflow to refresh the results before selecting shots.';
@@ -866,6 +869,33 @@ async function traverseWorkflow(
 
   if (completedCount > 0) reportProgress();
 
+  /**
+   * Keeps a node's submitted requests on the node until they are over. When the
+   * app closes or loses its connection in between, the next run of the same
+   * request waits for that one instead of paying for another.
+   */
+  const trackJobs = (
+    node: WorkflowNode
+  ): ((slot: string) => Pick<RunHooks, 'resume' | 'onJob'>) => {
+    // Items of a list run side by side, so they share one record.
+    let jobs = readPendingJobs(node.data.pendingJobs);
+    return (slot) => {
+      let current: RemoteJob | undefined = jobs[slot];
+      return {
+        resume: current,
+        onJob: (job) => {
+          if (!job && current) settleJob(current);
+          current = job ?? undefined;
+          const { [slot]: _previous, ...others } = jobs;
+          jobs = job ? { ...others, [slot]: job } : others;
+          onNodeDataPatch(node, {
+            pendingJobs: Object.keys(jobs).length > 0 ? jobs : undefined,
+          });
+        },
+      };
+    };
+  };
+
   type RunnableResult = { output: NodeOutputs; meta: NodeCompleteMeta; reused: boolean };
 
   const runGenerationSingle = async (
@@ -929,8 +959,12 @@ async function traverseWorkflow(
     }
 
     if (selection) throw new Error(STALE_SELECTION);
+    const slot = slotKeys([requestKey])[0];
     if (preview) {
-      preview.record(node, { requests: [prepared] });
+      preview.record(node, {
+        requests: [prepared],
+        detail: readPendingJobs(node.data.pendingJobs)[slot] ? PICKS_UP_EARLIER : undefined,
+      });
       return {
         output: buildGenerationOutput(node, [preview.placeholder(node)], metadata),
         meta: {},
@@ -939,6 +973,7 @@ async function traverseWorkflow(
     }
     const result = await runPreparedRequest(await media.resolve(prepared), {
       signal,
+      ...trackJobs(node)(slot),
       onPartialText:
         onNodePartial && prepared.outputType === 'text'
           ? (text: string) => onNodePartial(node, text)
@@ -1057,13 +1092,17 @@ async function traverseWorkflow(
             : 'Expired results without saved copies will be regenerated.'
         );
       }
+      const earlier = readPendingJobs(node.data.pendingJobs);
+      const details = [
+        missing.length && missing.length < total
+          ? 'Generate items ' + missing.map((i) => i + 1).join(', ')
+          : '',
+        missing.some((i) => earlier[slots[i]]) ? PICKS_UP_EARLIER : '',
+      ].filter(Boolean);
       preview.record(node, {
         cached: total - missing.length,
         requests: missing.map((i) => prepared[i]),
-        detail:
-          missing.length && missing.length < total
-            ? 'Generate items ' + missing.map((i) => i + 1).join(', ')
-            : undefined,
+        detail: details.join('. ') || undefined,
         modelRequest: firstRequest,
       });
       missing.forEach((i) => {
@@ -1108,6 +1147,7 @@ async function traverseWorkflow(
     }
     const fresh = new Map<string, string>(salvaged);
     let failure: { index: number; error: unknown } | null = null;
+    const jobHooks = trackJobs(node);
 
     await runPool(
       missing,
@@ -1115,7 +1155,10 @@ async function traverseWorkflow(
       () => failure === null && !isStopped(),
       async (index) => {
         try {
-          const result = await runPreparedRequest(await media.resolve(prepared[index]), { signal });
+          const result = await runPreparedRequest(await media.resolve(prepared[index]), {
+            signal,
+            ...jobHooks(slots[index]),
+          });
           const value = result.values[0];
           if (!value) throw new Error('The model returned no output.');
           results[index] = value;

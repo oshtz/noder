@@ -97,6 +97,10 @@ const getCurrentVersion = async (): Promise<string | null> => {
   return getVersion();
 };
 
+/** The backend rejects with plain strings, which say what went wrong. */
+const describeError = (error: unknown, fallback: string): string =>
+  (typeof error === 'string' ? error : (error as Error)?.message) || fallback;
+
 const normalizeVersion = (value: string | null | undefined): string => {
   if (!value) return '';
   const trimmed = value.trim().replace(/^v/i, '');
@@ -290,7 +294,7 @@ export function useUpdateSystem(): UseUpdateSystemReturn {
       return info;
     } catch (error) {
       logger.error('Update check failed:', error);
-      setUpdateError((error as Error)?.message || 'Update check failed.');
+      setUpdateError(describeError(error, 'Update check failed.'));
       setUpdateStatus('error');
       setLastUpdateCheck(Date.now());
       return null;
@@ -343,7 +347,7 @@ export function useUpdateSystem(): UseUpdateSystemReturn {
         return finalPath;
       } catch (error) {
         logger.error('Update download failed:', error);
-        setUpdateError((error as Error)?.message || 'Update download failed.');
+        setUpdateError(describeError(error, 'Update download failed.'));
         setUpdateStatus('error');
         return null;
       }
@@ -366,7 +370,7 @@ export function useUpdateSystem(): UseUpdateSystemReturn {
       await invoke('apply_update', { updatePath });
     } catch (error) {
       logger.error('Update install failed:', error);
-      setUpdateError((error as Error)?.message || 'Update install failed.');
+      setUpdateError(describeError(error, 'Update install failed.'));
       setUpdateStatus('error');
     }
   }, [updatePath, updateSupported]);

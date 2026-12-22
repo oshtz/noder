@@ -110,7 +110,8 @@ interface TemplateIndicatorStyle {
 
 interface SidebarProps {
   onCreateVariation?: (output: Output) => void;
-  onWorkflowLoad: (workflow: Workflow) => void;
+  /** Resolves to false when the user kept the current canvas instead. */
+  onWorkflowLoad: (workflow: Workflow) => unknown;
   activeWorkflow: Workflow | null;
   hasUnsavedChanges: boolean;
   onSave?: () => void;
@@ -439,7 +440,10 @@ const Sidebar: React.FC<SidebarProps> = ({
     setNewWorkflowName('');
 
     // 5. Load the newly created workflow immediately
-    onWorkflowLoad(newWorkflow);
+    if ((await onWorkflowLoad(newWorkflow)) === false) {
+      setWorkflows(previousWorkflows);
+      return;
+    }
 
     if (!isTauriRuntime()) return;
 

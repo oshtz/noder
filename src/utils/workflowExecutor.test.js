@@ -2778,10 +2778,9 @@ describe('executeWorkflow: generation nodes with a list input', () => {
       onNodePartial: vi.fn(),
     });
 
-    expect(mockRunPrepared.mock.calls.map(([, hooks]) => hooks)).toEqual([
-      { signal: controller.signal },
-      { signal: controller.signal },
-    ]);
+    const hooks = mockRunPrepared.mock.calls.map(([, given]) => given);
+    expect(hooks.map((given) => given.signal)).toEqual([controller.signal, controller.signal]);
+    expect(hooks.some((given) => given.onPartialText)).toBe(false);
   });
 
   it('runs a text node once per item too', async () => {
